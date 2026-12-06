@@ -28,15 +28,18 @@ import {
 import { parseSmartStreamPacket } from '../angel/binary';
 import { CONSTITUENTS, fetchLiveScripMaster, type ParsedMasterUniverse } from '../angel/master';
 import {
+  buildCoreSubscriptionTokens,
   buildSubscriptionTokens,
   type DeskEvaluationConfig,
   evaluateFullUnderlying,
   type LiveQuoteRecord,
+  spotOf,
 } from '../quant/deskEngine';
 import { type Candle, clamp, roundTick } from '../quant/indicators';
 import {
   type AiModelState,
   applyOnlineUpdate,
+  bootstrapModelFromRealCandles,
   buildFeatureVector,
   createInitialAiModelState,
   distillDailyLesson,
@@ -154,6 +157,8 @@ export class TradingHubDO extends DurableObject<Env> {
   private wsLastMsgAt = 0;
   private lastPollAt = 0;
   private lastAiSampleAt = 0;
+  private lastSnapshotAt = 0;
+  private subscribedCenterKey = '';
   private lastEntryAt: Record<string, number> = {};
   private hydrated = false;
   private d1Ready = false;
@@ -353,8 +358,12 @@ export class TradingHubDO extends DurableObject<Env> {
           this.quotes = JSON.parse(row.v) as Record<string, LiveQuoteRecord>;
         } else if (row.k === 'oiBase') {
           this.oiBase = JSON.parse(row.v) as Record<string, number>;
+        } else if (row.k === 'volAvg') {
+          this.volAvg = JSON.parse(row.v) as Record<string, number>;
         } else if (row.k === 'candles') {
           this.candles = JSON.parse(row.v) as Record<UnderlyingSymbol, Candle[]>;
+        } else if (row.k === 'straddleSeries') {
+          this.straddleSeries = JSON.parse(row.v) as typeof this.straddleSeries;
         }
       } catch {
         // Ignore corrupt JSON cache entry
@@ -769,7 +778,7 @@ export class TradingHubDO extends DurableObject<Env> {
   private async loadInitialCandlesAndOi(): Promise<void> {
     if (!this.session || !this.master) return;
     const now = Date.now();
-    const fromStamp = formatAngelIstStamp(now - 3 * 86400 * 1000);
+    const fromStamp = formatAngelIstStamp(now - 7 * 86400 * 1000);
     const toStamp = formatAngelIstStamp(now);
 
     for (const k of ['NIFTY', 'BANKNIFTY'] as UnderlyingSymbol[]) {
@@ -816,7 +825,7 @@ export class TradingHubDO extends DurableObject<Env> {
               exchange: 'NFO',
               symboltoken: f.token,
               interval: 'FIVE_MINUTE',
-              fromdate: formatAngelIstStamp(now - 2 * 86400 * 1000),
+              fromdate: formatAngelIstStamp(now - 4 * 86400 * 1000),
               todate: toStamp,
             },
           })
@@ -833,11 +842,132 @@ export class TradingHubDO extends DurableObject<Env> {
     this.putKv('candles', this.candles);
   }
 
+  private async loadInitialStraddleHistory(): Promise<void> {
+    if (!this.session || !this.master) return;
+    const master: ParsedMasterUniverse = this.master;
+    const now = Date.now();
+    const fromStamp = formatAngelIstStamp(now - 3 * 86400 * 1000);
+    const toStamp = formatAngelIstStamp(now);
+
+    for (const k of ['NIFTY', 'BANKNIFTY'] as UnderlyingSymbol[]) {
+      const u = master.u[k];
+      if (!u || !u.exps.length) continue;
+      const exp = u.exps[Math.min(this.cfg.expIdx, u.exps.length - 1)];
+      const spot = spotOf(master, this.quotes, k, this.cfg.expIdx);
+      if (!spot) continue;
+      const atm = Math.round(spot / u.step) * u.step;
+      const key = `${k}|${exp}|${atm}`;
+      if ((this.straddleSeries[key]?.length ?? 0) >= 8) continue;
+
+      const ceLeg = u.opts.find((o) => o.expMs === exp && o.k === atm && o.type === 'CE');
+      const peLeg = u.opts.find((o) => o.expMs === exp && o.k === atm && o.type === 'PE');
+      if (!ceLeg || !peLeg) continue;
+
+      try {
+        const [ceRows, peRows] = await Promise.all([
+          this.runWithAuth((s) =>
+            angelRequest<Array<[string, number, number, number, number, number]>>(ANGEL_EP.candle, {
+              method: 'POST',
+              apiKey: s.apiKey,
+              jwtToken: s.jwtToken,
+              body: { exchange: 'NFO', symboltoken: ceLeg.token, interval: 'FIVE_MINUTE', fromdate: fromStamp, todate: toStamp },
+            })
+          ),
+          this.runWithAuth((s) =>
+            angelRequest<Array<[string, number, number, number, number, number]>>(ANGEL_EP.candle, {
+              method: 'POST',
+              apiKey: s.apiKey,
+              jwtToken: s.jwtToken,
+              body: { exchange: 'NFO', symboltoken: peLeg.token, interval: 'FIVE_MINUTE', fromdate: fromStamp, todate: toStamp },
+            })
+          ),
+        ]);
+        if (!Array.isArray(ceRows) || !Array.isArray(peRows)) continue;
+
+        const peMap = new Map<number, [number, number, number, number, number]>();
+        for (const r of peRows) {
+          const t = Date.parse(r[0]);
+          if (Number.isFinite(t)) peMap.set(t, [Number(r[1]), Number(r[2]), Number(r[3]), Number(r[4]), Number(r[5]) || 1]);
+        }
+
+        const latestCeDate = ceRows.length ? istDateKey(Date.parse(ceRows[ceRows.length - 1][0])) : '';
+        let pv = 0;
+        let wSum = 0;
+        const bars: Array<{ t: number; o: number; h: number; l: number; c: number; vw: number; w: number; cvTotal: number }> = [];
+        for (const r of ceRows) {
+          const t = Date.parse(r[0]);
+          if (!Number.isFinite(t) || (latestCeDate && istDateKey(t) !== latestCeDate)) continue;
+          const p = peMap.get(t);
+          if (!p) continue;
+          const o = Number(r[1]) + p[0];
+          const c = Number(r[4]) + p[3];
+          const h = Math.max(o, c, Number(r[2]) + p[1]);
+          const l = Math.min(o, c, Number(r[3]) + p[2]);
+          const v = Math.max(1, (Number(r[5]) || 0) + p[4]);
+          pv += c * v;
+          wSum += v;
+          bars.push({ t, o, h, l, c, vw: wSum > 0 ? pv / wSum : c, w: v, cvTotal: v });
+        }
+        if (bars.length) {
+          this.straddleSeries[key] = bars.slice(-120);
+        }
+      } catch {
+        // Ignore optional historical straddle fetch error
+      }
+    }
+    this.putKv('straddleSeries', this.straddleSeries);
+  }
+
+  private getSubscriptionCenterKey(): string {
+    if (!this.master) return '';
+    const nAtm = spotOf(this.master, this.quotes, 'NIFTY', this.cfg.expIdx);
+    const bAtm = spotOf(this.master, this.quotes, 'BANKNIFTY', this.cfg.expIdx);
+    const na = nAtm != null ? Math.round(nAtm / this.master.u.NIFTY.step) * this.master.u.NIFTY.step : 0;
+    const ba = bAtm != null ? Math.round(bAtm / this.master.u.BANKNIFTY.step) * this.master.u.BANKNIFTY.step : 0;
+    return `${na}|${ba}|${this.cfg.expIdx}|${this.cfg.win}`;
+  }
+
+  private getCandleFallbackSpots(): Partial<Record<UnderlyingSymbol, number>> {
+    const out: Partial<Record<UnderlyingSymbol, number>> = {};
+    for (const k of ['NIFTY', 'BANKNIFTY'] as UnderlyingSymbol[]) {
+      const cs = this.candles[k];
+      if (cs?.length) out[k] = cs[cs.length - 1].c;
+    }
+    return out;
+  }
+
   private async pollRestQuotes(tokensOverride?: { nseCm?: string[]; nseFo?: string[] }): Promise<number> {
     if (!this.session || !this.master) return 0;
+    let totalFetched = 0;
+
+    if (!tokensOverride) {
+      // Phase 1: Ensure underlying Spot & Futures are populated FIRST so ATM strike is never guessed!
+      const nSpot = spotOf(this.master, this.quotes, 'NIFTY', this.cfg.expIdx);
+      const bSpot = spotOf(this.master, this.quotes, 'BANKNIFTY', this.cfg.expIdx);
+      if (nSpot == null || bSpot == null) {
+        const core = buildCoreSubscriptionTokens(this.master);
+        const coreEx: Record<string, string[]> = {};
+        if (core.nseCm.length) coreEx.NSE = core.nseCm;
+        if (core.nseFo.length) coreEx.NFO = core.nseFo;
+        const coreRes = await this.runWithAuth((s) => fetchAngelQuotesFull(s, coreEx)).catch(() => null);
+        if (coreRes?.fetched) {
+          for (const item of coreRes.fetched) {
+            this.ingestQuote(item.symbolToken, item, 'REST FULL');
+            totalFetched++;
+          }
+        }
+      }
+    }
+
     const sub = tokensOverride
       ? { nseCm: tokensOverride.nseCm || [], nseFo: tokensOverride.nseFo || [] }
-      : buildSubscriptionTokens(this.master, this.quotes, this.cfg.expIdx, this.cfg.win);
+      : buildSubscriptionTokens(
+          this.master,
+          this.quotes,
+          this.cfg.expIdx,
+          this.cfg.win,
+          this.getCandleFallbackSpots()
+        );
     const exchangeTokens: Record<string, string[]> = {};
     if (sub.nseCm.length) exchangeTokens.NSE = sub.nseCm;
     if (sub.nseFo.length) exchangeTokens.NFO = sub.nseFo;
@@ -845,11 +975,20 @@ export class TradingHubDO extends DurableObject<Env> {
     const res = await this.runWithAuth((s) => fetchAngelQuotesFull(s, exchangeTokens));
     for (const item of res.fetched) {
       this.ingestQuote(item.symbolToken, item, 'REST FULL');
+      totalFetched++;
     }
     this.lastPollAt = Date.now();
     this.putKv('quotes', this.quotes);
     this.putKv('oiBase', this.oiBase);
-    return res.fetched.length;
+    this.putKv('volAvg', this.volAvg);
+    this.putKv('straddleSeries', this.straddleSeries);
+
+    const newKey = this.getSubscriptionCenterKey();
+    if (!tokensOverride && this.outboundWs && this.wsStatus === 'open' && newKey && newKey !== this.subscribedCenterKey) {
+      this.subscribeOutboundTokens(this.outboundWs);
+    }
+
+    return totalFetched;
   }
 
   /**
@@ -933,7 +1072,14 @@ export class TradingHubDO extends DurableObject<Env> {
   }
 
   private subscribeOutboundTokens(ws: WebSocket): void {
-    const sub = buildSubscriptionTokens(this.master, this.quotes, this.cfg.expIdx, this.cfg.win);
+    const sub = buildSubscriptionTokens(
+      this.master,
+      this.quotes,
+      this.cfg.expIdx,
+      this.cfg.win,
+      this.getCandleFallbackSpots()
+    );
+    this.subscribedCenterKey = this.getSubscriptionCenterKey();
     const tokenList: Array<{ exchangeType: number; tokens: string[] }> = [];
     if (sub.nseCm.length) tokenList.push({ exchangeType: 1, tokens: sub.nseCm });
     for (let i = 0; i < sub.nseFo.length; i += 100) {
@@ -1531,7 +1677,118 @@ export class TradingHubDO extends DurableObject<Env> {
       // ignore if D1 unmigrated
     }
 
+    // Periodically auto-capture D1 chain snapshots & bootstrap real historical candles if sample count is low
+    if (model.totalSamples < 16) {
+      const boot = await this.bootstrapAiFromCandles(model);
+      evaluated += boot.added;
+    }
+    if (now - this.lastSnapshotAt >= 5 * 60_000) {
+      await this.captureSnapshotsInternal();
+    }
+
     return { observed, evaluated };
+  }
+
+  private async bootstrapAiFromCandles(model: AiModelState): Promise<{ added: number; wins: number }> {
+    if (!this.session) return { added: 0, wins: 0 };
+    let totalAdded = 0;
+    let totalWins = 0;
+    for (const k of ['NIFTY', 'BANKNIFTY'] as UnderlyingSymbol[]) {
+      const cs = this.candles[k] || [];
+      if (cs.length >= 30) {
+        const res = bootstrapModelFromRealCandles(model, k, cs, 50);
+        totalAdded += res.added;
+        totalWins += res.wins;
+      }
+    }
+    if (totalAdded > 0) {
+      const lesson = distillDailyLesson(model, istDateKey(), 'NIFTY');
+      if (lesson) {
+        try {
+          await this.env.DB.prepare(
+            `INSERT INTO daily_lessons (id, ist_date, created_at, underlying, source, title, summary, win_rate, expectancy_r, sample_count)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+            .bind(
+              crypto.randomUUID(),
+              istDateKey(),
+              Date.now(),
+              'NIFTY',
+              'HIST_WALK_FORWARD',
+              lesson.title,
+              lesson.summary,
+              lesson.winRate,
+              lesson.expectancyR,
+              lesson.sampleCount
+            )
+            .run();
+        } catch {
+          // ignore
+        }
+      }
+      await this.saveAiModel(model);
+    }
+    return { added: totalAdded, wins: totalWins };
+  }
+
+  private async captureSnapshotsInternal(): Promise<number> {
+    if (!this.master) return 0;
+    const now = Date.now();
+    const istDate = istDateKey(now);
+    let captured = 0;
+    for (const k of ['NIFTY', 'BANKNIFTY'] as UnderlyingSymbol[]) {
+      const res = this.evaluateUnderlying(k);
+      if (!res.exp.ok) continue;
+      try {
+        await this.env.DB.prepare(
+          `INSERT INTO chain_snapshots (
+            id, ist_date, captured_at, underlying, spot, futures, contracts, coverage,
+            net_gex_cr, net_dex_cr, gamma_flip, call_wall, put_wall, max_pain, momentum_score, regime, payload_json
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+          .bind(
+            crypto.randomUUID(),
+            istDate,
+            now,
+            k,
+            res.exp.spot,
+            res.l1.px,
+            res.exp.n,
+            res.l1.gate.coverage,
+            +(res.exp.netGex / 1e7).toFixed(3),
+            +(res.exp.netDex / 1e7).toFixed(3),
+            res.exp.flip,
+            res.exp.callWall,
+            res.exp.putWall,
+            res.exp.maxPain,
+            res.mom.ok ? res.mom.score : null,
+            res.exp.regime,
+            JSON.stringify(
+              res.exp.rows.map((r) => ({
+                k: r.k,
+                gex: r.gex,
+                dex: r.dex,
+                oiC: r.oiC,
+                oiP: r.oiP,
+                dC: r.deltaC,
+                dP: r.deltaP,
+                gC: r.gC,
+                gP: r.gP,
+                vegaC: r.vegaC,
+                vegaP: r.vegaP,
+                thetaC: r.thetaC,
+                thetaP: r.thetaP,
+              }))
+            )
+          )
+          .run();
+        captured++;
+      } catch {
+        // ignore
+      }
+    }
+    if (captured > 0) this.lastSnapshotAt = now;
+    return captured;
   }
 
   public async alarm(): Promise<void> {
@@ -1662,6 +1919,12 @@ export class TradingHubDO extends DurableObject<Env> {
         const master = await this.ensureMasterLoaded(false);
         await this.loadInitialCandlesAndOi();
         const quoteCount = await this.pollRestQuotes();
+        await this.loadInitialStraddleHistory().catch(() => {});
+        const aiModel = await this.loadOrCreateAiModel();
+        if (aiModel.totalSamples < 16) {
+          await this.bootstrapAiFromCandles(aiModel).catch(() => {});
+        }
+        await this.captureSnapshotsInternal().catch(() => {});
 
         let wsConnected = false;
         if (this.cfg.transport === 'ws') {
@@ -1733,8 +1996,10 @@ export class TradingHubDO extends DurableObject<Env> {
         marketPhase: getNseMarketPhase(),
         master: this.master,
         quotes: this.quotes,
+        volAvg: this.volAvg,
         candles: this.candles,
         oiHist: this.oiHist,
+        straddleSeries: this.straddleSeries,
         cfg: this.cfg,
         daily,
         hardCap: HARD_DAILY_TRADE_CAP,
@@ -1756,6 +2021,8 @@ export class TradingHubDO extends DurableObject<Env> {
         ok: true,
         fetched: count,
         quotes: this.quotes,
+        volAvg: this.volAvg,
+        straddleSeries: this.straddleSeries,
         activeTrades: this.getActiveTrades(),
       });
     }
@@ -1941,9 +2208,83 @@ export class TradingHubDO extends DurableObject<Env> {
     if (path === '/api/ai/train' && request.method === 'POST') {
       const step = await this.runLiveLearningStep();
       const model = await this.loadOrCreateAiModel();
+      if (model.totalSamples < 24) {
+        const boot = await this.bootstrapAiFromCandles(model);
+        step.evaluated += boot.added;
+      }
       const cv = runPurgedWalkForwardCv(model);
+      const lesson = distillDailyLesson(model, istDateKey(), 'NIFTY');
+      if (lesson && step.evaluated > 0) {
+        try {
+          await this.env.DB.prepare(
+            `INSERT INTO daily_lessons (id, ist_date, created_at, underlying, source, title, summary, win_rate, expectancy_r, sample_count)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+            .bind(
+              crypto.randomUUID(),
+              istDateKey(),
+              Date.now(),
+              'NIFTY',
+              'MANUAL_TRAIN',
+              lesson.title,
+              lesson.summary,
+              lesson.winRate,
+              lesson.expectancyR,
+              lesson.sampleCount
+            )
+            .run();
+        } catch {
+          // ignore
+        }
+      }
       await this.saveAiModel(model);
       return Response.json({ ok: true, step, model, cv });
+    }
+
+    if (path === '/api/ai/context') {
+      const model = await this.loadOrCreateAiModel();
+      const istDate = istDateKey();
+      const daily = await this.getDailyCounter(istDate);
+      const nifty = this.master ? this.evaluateUnderlying('NIFTY', model) : null;
+      const banknifty = this.master ? this.evaluateUnderlying('BANKNIFTY', model) : null;
+      const [lessons, observations, snapshots, dbOrders] = await Promise.all([
+        this.env.DB.prepare('SELECT * FROM daily_lessons ORDER BY created_at DESC LIMIT 12')
+          .all()
+          .then((r) => r.results || [])
+          .catch(() => []),
+        this.env.DB.prepare('SELECT ist_date, underlying, spot, spot_after, candidate_side, momentum_score, option_return_r, evaluated FROM market_observations ORDER BY observed_at DESC LIMIT 25')
+          .all()
+          .then((r) => r.results || [])
+          .catch(() => []),
+        this.env.DB.prepare('SELECT ist_date, captured_at, underlying, spot, contracts, coverage, net_gex_cr, net_dex_cr, gamma_flip, call_wall, put_wall, max_pain, momentum_score, regime FROM chain_snapshots ORDER BY captured_at DESC LIMIT 20')
+          .all()
+          .then((r) => r.results || [])
+          .catch(() => []),
+        this.env.DB.prepare('SELECT created_at, underlying, tradingsymbol, side, status, pnl, r_multiple, strategy FROM live_orders ORDER BY created_at DESC LIMIT 20')
+          .all()
+          .then((r) => r.results || [])
+          .catch(() => []),
+      ]);
+      return Response.json({
+        ok: true,
+        connected: !!this.session,
+        clientCode: this.session?.clientCode ?? null,
+        wsStatus: this.wsStatus,
+        quotesCount: Object.keys(this.quotes).length,
+        marketPhase: getNseMarketPhase(),
+        cfg: this.cfg,
+        daily,
+        hardCap: HARD_DAILY_TRADE_CAP,
+        activeTrades: this.getActiveTrades(),
+        evals: { NIFTY: nifty, BANKNIFTY: banknifty },
+        straddleSeries: this.straddleSeries,
+        aiModel: model,
+        lessons,
+        observations,
+        snapshots,
+        dbOrders,
+        candlesCount: { NIFTY: this.candles.NIFTY.length, BANKNIFTY: this.candles.BANKNIFTY.length },
+      });
     }
 
     if (path === '/api/ai/status') {
@@ -1963,44 +2304,7 @@ export class TradingHubDO extends DurableObject<Env> {
 
     if (path === '/api/snapshots/capture' && request.method === 'POST') {
       if (!this.master) return Response.json({ ok: false, error: 'Master not loaded' }, { status: 400 });
-      const now = Date.now();
-      const istDate = istDateKey(now);
-      let captured = 0;
-      for (const k of ['NIFTY', 'BANKNIFTY'] as UnderlyingSymbol[]) {
-        const res = this.evaluateUnderlying(k);
-        if (!res.exp.ok) continue;
-        try {
-          await this.env.DB.prepare(
-            `INSERT INTO chain_snapshots (
-              id, ist_date, captured_at, underlying, spot, futures, contracts, coverage,
-              net_gex_cr, net_dex_cr, gamma_flip, call_wall, put_wall, max_pain, momentum_score, regime, payload_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-          )
-            .bind(
-              crypto.randomUUID(),
-              istDate,
-              now,
-              k,
-              res.exp.spot,
-              res.l1.px,
-              res.exp.n,
-              res.l1.gate.coverage,
-              +(res.exp.netGex / 1e7).toFixed(3),
-              +(res.exp.netDex / 1e7).toFixed(3),
-              res.exp.flip,
-              res.exp.callWall,
-              res.exp.putWall,
-              res.exp.maxPain,
-              res.mom.ok ? res.mom.score : null,
-              res.exp.regime,
-              JSON.stringify(res.exp.rows.map((r) => ({ k: r.k, gex: r.gex, dex: r.dex, oiC: r.oiC, oiP: r.oiP, dC: r.deltaC, dP: r.deltaP, gC: r.gC, gP: r.gP, vegaC: r.vegaC, thetaC: r.thetaC })))
-            )
-            .run();
-          captured++;
-        } catch {
-          // ignore
-        }
-      }
+      const captured = await this.captureSnapshotsInternal();
       return Response.json({ ok: true, captured });
     }
 

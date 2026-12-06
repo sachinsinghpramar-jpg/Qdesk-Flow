@@ -40,10 +40,13 @@ import {
 } from '../quant/time';
 import {
   drawCandlesChart,
+  drawExpiryBarChart,
   drawExposureChart,
+  drawGreekDecompChart,
   drawLineSeriesChart,
   drawOIChart,
   drawScenarioChart,
+  drawStraddleChart,
 } from './charts';
 
 const KEYS: UnderlyingSymbol[] = ['NIFTY', 'BANKNIFTY'];
@@ -59,6 +62,25 @@ function esc(s: unknown): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
+}
+
+function renderMd(raw: string): string {
+  return esc(raw)
+    .replace(/^###\s+(.+)$/gm, '<div style="font-weight:700;color:#00F5D0;font-size:13px;margin:4px 0 6px">$1</div>')
+    .replace(/\*\*(.+?)\*\*/g, '<b style="color:#EEF5FF">$1</b>')
+    .replace(/\*(.+?)\*/g, '<em style="color:#C084FC">$1</em>')
+    .replace(/`([^`]+)`/g, '<code style="background:#0A1424;padding:1px 5px;border-radius:5px;color:#4FE8FF">$1</code>')
+    .replace(/\n/g, '<br>');
+}
+
+function lastTradingWeekdayIst(nowMs: number = Date.now()): string {
+  let d = nowMs - 86400 * 1000;
+  for (let i = 0; i < 5; i++) {
+    const day = new Date(d + 19800 * 1000).getUTCDay(); // 0=Sun, 6=Sat in IST
+    if (day !== 0 && day !== 6) break;
+    d -= 86400 * 1000;
+  }
+  return istDateKey(d);
 }
 
 function fmt(n: number | null | undefined, d = 2): string {
@@ -100,6 +122,10 @@ const S = {
   candles: { NIFTY: [] as Candle[], BANKNIFTY: [] as Candle[] },
   oiHist: { NIFTY: [] as Array<{ t: number; oi: number }>, BANKNIFTY: [] as Array<{ t: number; oi: number }> },
   momHist: { NIFTY: [] as MomentumHistoryPoint[], BANKNIFTY: [] as MomentumHistoryPoint[] },
+  straddleSeries: {} as Record<string, Array<{ t: number; o: number; h: number; l: number; c: number; vw: number; w: number; cvTotal: number }>>,
+  surfaceFetched: { NIFTY: false, BANKNIFTY: false } as Record<UnderlyingSymbol, boolean>,
+  histSnapIdx: 0,
+  histStrikeSel: null as number | null,
   evals: { NIFTY: null, BANKNIFTY: null } as Record<UnderlyingSymbol, { l1: Layer1Snapshot; exp: ExposureSummary; mom: any; cons: ConsensusVote; strats: StrategyEvaluation[] } | null>,
   cfg: {
     armed: false,
@@ -280,6 +306,28 @@ async function apiJson<T = any>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
+function getActiveStraddleSeries(k: UnderlyingSymbol) {
+  const u = S.master?.u?.[k];
+  if (!u || !u.exps.length) return [];
+  const exp = activeExpiryMs(S.master, k, S.cfg.expIdx);
+  const spot = S.quotes[u.indexToken]?.ltp || S.quotes[u.futs[0]?.token]?.ltp;
+  if (!exp || !spot) return [];
+  const atm = Math.round(spot / u.step) * u.step;
+  return S.straddleSeries[`${k}|${exp}|${atm}`] || [];
+}
+
+function getLocalStraddleVwap(k: UnderlyingSymbol): number | null {
+  const series = getActiveStraddleSeries(k);
+  if (!series.length) return null;
+  let pv = 0;
+  let w = 0;
+  for (const s of series) {
+    pv += (s.vw || s.c) * (s.w || 1);
+    w += s.w || 1;
+  }
+  return w > 0 ? pv / w : series[series.length - 1].vw || series[series.length - 1].c;
+}
+
 function recomputeLocalEvaluations() {
   if (!S.master) return;
   const evCfg: DeskEvaluationConfig = {
@@ -317,7 +365,7 @@ function recomputeLocalEvaluations() {
       volAvg: S.volAvg,
       candles: S.candles[k] || [],
       oiHist: S.oiHist[k] || [],
-      straddleVwap: null,
+      straddleVwap: getLocalStraddleVwap(k),
       momHist: S.momHist[k] || [],
       connected: S.connected,
       cfg: evCfg,
@@ -420,11 +468,15 @@ function startPollingLoop() {
     if (!S.connected) return;
     if (S.cfg.transport === 'ws' && S.wsStatus === 'open') return;
     try {
-      const res = await apiJson<{ quotes: Record<string, LiveQuoteRecord>; activeTrades: any[] }>(
-        '/api/market/poll',
-        { method: 'POST', body: '{}' }
-      );
+      const res = await apiJson<{
+        quotes: Record<string, LiveQuoteRecord>;
+        volAvg?: Record<string, number>;
+        straddleSeries?: typeof S.straddleSeries;
+        activeTrades: any[];
+      }>('/api/market/poll', { method: 'POST', body: '{}' });
       S.quotes = res.quotes;
+      if (res.volAvg) S.volAvg = res.volAvg;
+      if (res.straddleSeries) S.straddleSeries = res.straddleSeries;
       S.activeTrades = res.activeTrades || [];
       S.tickCount++;
       recomputeLocalEvaluations();
@@ -441,8 +493,10 @@ async function refreshDeskState() {
     S.wsStatus = st.wsStatus || 'closed';
     if (st.master) S.master = st.master;
     if (st.quotes) S.quotes = st.quotes;
+    if (st.volAvg) S.volAvg = st.volAvg;
     if (st.candles) S.candles = st.candles;
     if (st.oiHist) S.oiHist = st.oiHist;
+    if (st.straddleSeries) S.straddleSeries = st.straddleSeries;
     if (st.cfg) S.cfg = { ...S.cfg, ...st.cfg };
     if (st.daily) S.daily = st.daily;
     if (st.hardCap) S.hardCap = st.hardCap;
@@ -1059,12 +1113,14 @@ function renderSurfaceTab() {
   const stats = $('#sfStats');
   const tb = $('#sfTable tbody');
   const hm = $('#hmBox');
+  const cvExp = $<HTMLCanvasElement>('#cvExp');
   if (!stats || !tb || !hm) return;
 
   if (!sf || !sf.byExp.length) {
-    stats.innerHTML = statCard('Status', 'Click Fetch & Build Surface', '#FFB020', true);
+    stats.innerHTML = statCard('Status', S.connected ? 'Building / Click Fetch' : 'Connect Angel One', '#FFB020', true);
     tb.innerHTML = '<tr><td colspan="9" class="empty">Fetch &amp; Build Surface dabayein (multi-expiry quotes fetch honge).</td></tr>';
     hm.innerHTML = '<div class="empty">Data required</div>';
+    if (cvExp) drawExpiryBarChart(cvExp, [], expiryIsoIst);
     return;
   }
 
@@ -1081,6 +1137,8 @@ function renderSurfaceTab() {
       (e) => `<tr><td class="mono">${expiryIsoIst(e.exp)}</td><td class="mono">${e.dte.toFixed(1)}</td><td class="mono">${e.n}</td><td class="mono" style="color:#19E68C">${(e.cg / 1e7).toFixed(2)}</td><td class="mono" style="color:#FF4757">${(e.pg / 1e7).toFixed(2)}</td><td class="mono">${(e.net / 1e7).toFixed(2)}</td><td class="mono">${kk(e.oiC)}/${kk(e.oiP)}</td><td class="mono">${e.pcr != null ? e.pcr.toFixed(2) : '—'}</td><td>${e.regime}</td></tr>`
     )
     .join('');
+
+  if (cvExp) drawExpiryBarChart(cvExp, sf.byExp, expiryIsoIst);
 
   if (sf.strikes.length) {
     const mxAbs = Math.max(1, ...sf.matrix.flatMap((m) => Object.values(m.rows).map(Math.abs)));
@@ -1199,18 +1257,55 @@ function renderChainTab() {
   }
 
   const rangeBox = $('#rangeBox');
-  if (rangeBox && l1?.spot && l1?.straddle != null) {
-    const prem = l1.straddle;
-    rangeBox.innerHTML = `<div class="sg" style="grid-template-columns:1fr 1fr">
-      ${statCard('Spot', fmt(l1.spot, 2), '#C084FC')}
-      ${statCard('ATM Straddle', `₹${fmt(prem, 2)}`, '#00F5D0')}
-      ${statCard('Upper Band', fmt(l1.spot + prem, 1), '#19E68C')}
-      ${statCard('Lower Band', fmt(l1.spot - prem, 1), '#FF4757')}
-    </div>`;
+  if (rangeBox) {
+    if (l1?.spot && l1?.straddle != null) {
+      const prem = l1.straddle;
+      const vwap = getLocalStraddleVwap(k);
+      const pctMove = (prem / l1.spot) * 100;
+      rangeBox.innerHTML = `<div class="sg" style="grid-template-columns:1fr 1fr">
+        ${statCard('Spot', fmt(l1.spot, 2), '#C084FC')}
+        ${statCard('ATM Straddle', `₹${fmt(prem, 2)}`, '#00F5D0')}
+        ${statCard('Upper Band', fmt(l1.spot + prem, 1), '#19E68C')}
+        ${statCard('Lower Band', fmt(l1.spot - prem, 1), '#FF4757')}
+        ${statCard('Straddle VWAP', vwap != null ? `₹${fmt(vwap, 2)}` : '—', '#FFB020')}
+        ${statCard('Implied Move', `±${pctMove.toFixed(2)}%`, '#3B9EFF')}
+      </div>`;
+    } else if (l1?.spot) {
+      rangeBox.innerHTML = `<div class="kv"><span>Spot</span><b class="mono">${fmt(l1.spot, 2)}</b><span>ATM Strike</span><b class="mono">${atm ?? '—'}</b><span>Status</span><b style="color:#FFB020">Awaiting CE/PE LTP</b></div>`;
+    } else {
+      rangeBox.innerHTML = '<div class="empty">Angel One live connection ke baad Expected Range show hogi.</div>';
+    }
   }
+
+  const strSeries = getActiveStraddleSeries(k);
+  const strVwap = getLocalStraddleVwap(k);
+  const strPill = $('#strPill');
+  if (strPill) {
+    strPill.textContent = strSeries.length
+      ? `${strSeries.length} bars · ${strVwap != null ? `VWAP ₹${fmt(strVwap, 1)}` : 'Live'} · ATM ₹${fmt(l1?.straddle, 1)}`
+      : l1?.straddle != null
+      ? `Spot ATM ₹${fmt(l1.straddle, 1)}`
+      : 'DATA REQUIRED';
+  }
+  drawStraddleChart($<HTMLCanvasElement>('#cvStr'), strSeries, strVwap);
+
   const oiBox = $('#oiChgBox');
-  if (oiBox && l1) {
-    oiBox.innerHTML = `<div class="kv"><span>Call ΔOI Total</span><b class="mono">${kk(l1.ceD)}</b><span>Put ΔOI Total</span><b class="mono">${kk(l1.peD)}</b><span>Futures OI Buildup</span><b>${esc(l1.buildup)}</b></div>`;
+  if (oiBox) {
+    if (l1 && (l1.rows.length || l1.ceOi || l1.peOi)) {
+      const netDelta = l1.peD - l1.ceD;
+      oiBox.innerHTML = `<div class="kv">
+        <span>CE Total OI</span><b class="mono">${kk(l1.ceOi)}</b>
+        <span>PE Total OI</span><b class="mono">${kk(l1.peOi)}</b>
+        <span>Chain PCR (PE/CE)</span><b class="mono">${l1.pcr != null ? l1.pcr.toFixed(2) : '—'}</b>
+        <span>Call Wall / Put Wall</span><b class="mono">${exp?.callWall ?? '—'} / ${exp?.putWall ?? '—'}</b>
+        <span>Call ΔOI Total</span><b class="mono" style="color:#FF4757">${kk(l1.ceD)}</b>
+        <span>Put ΔOI Total</span><b class="mono" style="color:#19E68C">${kk(l1.peD)}</b>
+        <span>Net Pressure (PE−CE ΔOI)</span><b class="mono" style="color:${netDelta >= 0 ? '#19E68C' : '#FF4757'}">${kk(netDelta)}</b>
+        <span>Futures OI Buildup</span><b>${esc(l1.buildup)}</b>
+      </div>`;
+    } else {
+      oiBox.innerHTML = '<div class="empty">OI Chain Extract data awaiting quotes...</div>';
+    }
   }
   drawOIChart($<HTMLCanvasElement>('#cvOI'), exp);
 }
@@ -1262,41 +1357,68 @@ function renderScreenTab() {
         .join('')
     : '<tr><td colspan="13" class="empty">No matching contracts</td></tr>';
 
-  // Unusual Volume Activity table
-  const ua: Array<{ sym: string; vol: number; avg: number; rt: number; doi: number }> = [];
+  // Unusual Volume Activity table (uses rolling average when distinct, else chain median & Vol/OI turnover)
+  const ua: Array<{ sym: string; vol: number; avg: number; rt: number; doi: number; src: string }> = [];
   if (g?.ok) {
+    const vols = g.rows
+      .flatMap((r) => [r.ce?.vol || 0, r.pe?.vol || 0])
+      .filter((v) => v > 0)
+      .sort((a, b) => a - b);
+    const medVol = vols.length ? vols[Math.floor(vols.length / 2)] : 0;
     for (const r of g.rows) {
       for (const sd of ['ce', 'pe'] as const) {
         const l = r[sd];
-        if (!l?.vol || !l?.volAvg) continue;
-        const rt = l.vol / l.volAvg;
-        if (rt >= 1.8) ua.push({ sym: l.symbol, vol: l.vol, avg: l.volAvg, rt, doi: l.doi || 0 });
+        if (!l?.vol || l.vol <= 0) continue;
+        const distinctRoll = l.volAvg && l.volAvg > 0 && Math.abs(l.volAvg - l.vol) > 1 ? l.volAvg : 0;
+        const baseline = distinctRoll || medVol;
+        if (!baseline) continue;
+        const rt = l.vol / baseline;
+        const volOi = l.oi && l.oi > 0 ? l.vol / l.oi : 0;
+        if ((rt >= 1.45 && l.vol >= 1000) || (volOi >= 1.15 && l.vol >= 5000)) {
+          ua.push({
+            sym: l.symbol,
+            vol: l.vol,
+            avg: baseline,
+            rt,
+            doi: l.doi || 0,
+            src: distinctRoll ? 'Roll Avg' : 'Chain Med',
+          });
+        }
       }
     }
   }
-  ua.sort((a, b) => b.rt - a.rt);
+  ua.sort((a, b) => b.rt - a.rt || b.vol - a.vol);
   $('#uaTag')!.textContent = `${ua.length} flagged`;
   $('#uaTable tbody')!.innerHTML = ua.length
     ? ua
         .slice(0, 20)
         .map(
-          (u) => `<tr><td class="mono" style="font-size:10px">${esc(u.sym)}</td><td class="mono">${kk(u.vol)}</td><td class="mono">${kk(u.avg)}</td><td class="mono" style="color:#FFD166;font-weight:700">${u.rt.toFixed(1)}×</td><td class="mono">${kk(u.doi)}</td><td>${u.doi > 0 ? 'Fresh OI' : 'Churn'}</td></tr>`
+          (u) => `<tr><td class="mono" style="font-size:10px">${esc(u.sym)}</td><td class="mono">${kk(u.vol)}</td><td class="mono">${kk(u.avg)}</td><td class="mono" style="color:#FFD166;font-weight:700">${u.rt.toFixed(1)}×</td><td class="mono">${kk(u.doi)}</td><td>${u.doi > 0 ? 'Fresh OI' : u.doi < 0 ? 'Unwind' : 'Churn'} <small style="color:var(--ink3)">(${u.src})</small></td></tr>`
         )
         .join('')
-    : '<tr><td colspan="6" class="empty">No unusual volume spikes</td></tr>';
+    : '<tr><td colspan="6" class="empty">Abhi koi >1.45× volume spike detect nahi hua.</td></tr>';
 
-  // Strike OI Delta table
+  // Strike OI Delta + OI Baseline table
   const od = (ev?.l1?.rows || [])
     .slice()
-    .sort((a, b) => Math.abs(b.ce?.doi ?? 0) + Math.abs(b.pe?.doi ?? 0) - (Math.abs(a.ce?.doi ?? 0) + Math.abs(a.pe?.doi ?? 0)))
+    .sort((a, b) => {
+      const da = Math.abs(a.ce?.doi ?? 0) + Math.abs(a.pe?.doi ?? 0);
+      const db = Math.abs(b.ce?.doi ?? 0) + Math.abs(b.pe?.doi ?? 0);
+      if (db !== da) return db - da;
+      return (b.ce?.oi ?? 0) + (b.pe?.oi ?? 0) - ((a.ce?.oi ?? 0) + (a.pe?.oi ?? 0));
+    })
     .slice(0, 20);
   $('#odTable tbody')!.innerHTML = od.length
     ? od
         .map((r) => {
           const cd = r.ce?.doi ?? 0;
           const pd = r.pe?.doi ?? 0;
-          const net = pd - cd;
-          return `<tr><td class="stk mono">${r.k}</td><td class="mono">${kk(cd)}</td><td class="mono">${kk(pd)}</td><td class="mono">${kk(net)}</td><td style="color:${net > 0 ? '#19E68C' : '#FF4757'}">${net > 0 ? 'Support' : 'Resistance'}</td></tr>`;
+          const co = r.ce?.oi ?? 0;
+          const po = r.pe?.oi ?? 0;
+          const hasDelta = cd !== 0 || pd !== 0;
+          const net = hasDelta ? pd - cd : po - co;
+          const lbl = net > 0 ? 'Support (PE+)' : net < 0 ? 'Resist (CE+)' : 'Balanced';
+          return `<tr><td class="stk mono">${r.k}</td><td class="mono">${kk(cd)} <small style="color:var(--ink3)">(${kk(co)})</small></td><td class="mono">${kk(pd)} <small style="color:var(--ink3)">(${kk(po)})</small></td><td class="mono">${kk(net)}</td><td style="color:${net >= 0 ? '#19E68C' : '#FF4757'}">${lbl}</td></tr>`;
         })
         .join('')
     : '<tr><td colspan="5" class="empty">Data required</td></tr>';
@@ -1304,6 +1426,21 @@ function renderScreenTab() {
 
 function renderHistoryTab() {
   const snaps = S.snapshots;
+  const idx = clamp(S.histSnapIdx, 0, Math.max(0, snaps.length - 1));
+  S.histSnapIdx = idx;
+  const hsCur = $<HTMLInputElement>('#hsCur');
+  if (hsCur) {
+    hsCur.max = String(Math.max(0, snaps.length - 1));
+    hsCur.value = String(idx);
+  }
+  const activeSnap = snaps[idx];
+  const lHsCur = $('#lHsCur');
+  if (lHsCur) {
+    lHsCur.textContent = activeSnap
+      ? `Snap ${idx + 1}/${snaps.length} · ${activeSnap.underlying} ${fmt(activeSnap.spot, 1)} (${getIstParts(activeSnap.captured_at).hm})`
+      : `${snaps.length} snapshots`;
+  }
+
   $('#hsTag')!.textContent = `${snaps.length} snapshots`;
   $('#hsN')!.textContent = String(snaps.length);
   $('#hsStats')!.innerHTML = [
@@ -1314,35 +1451,97 @@ function renderHistoryTab() {
   $('#hsTable tbody')!.innerHTML = snaps.length
     ? snaps
         .map(
-          (s) => `<tr><td class="mono">${getIstParts(s.captured_at).hms}</td><td>${esc(s.underlying)}</td><td class="mono">${fmt(s.spot, 2)}</td><td class="mono">${s.contracts}</td><td class="mono">${(s.coverage * 100).toFixed(1)}%</td><td class="mono">${s.net_gex_cr}</td><td class="mono">${s.gamma_flip ?? '—'}</td><td>${esc(s.regime)}</td><td></td></tr>`
+          (s, i) => `<tr style="${i === idx ? 'background:rgba(0,245,208,.07)' : ''}"><td class="mono">${getIstParts(s.captured_at).hms}</td><td>${esc(s.underlying)}</td><td class="mono">${fmt(s.spot, 2)}</td><td class="mono">${s.contracts}</td><td class="mono">${(s.coverage * 100).toFixed(1)}%</td><td class="mono">${s.net_gex_cr}</td><td class="mono">${s.gamma_flip ?? '—'}</td><td>${esc(s.regime)}</td><td>${i === idx ? '●' : ''}</td></tr>`
         )
         .join('')
-    : '<tr><td colspan="9" class="empty">Capture Now dabayein.</td></tr>';
+    : '<tr><td colspan="9" class="empty">Capture Now dabayein (ya live market me auto-capture wait karein).</td></tr>';
 
   const niftyGex = snaps.filter((s) => s.underlying === 'NIFTY').reverse().map((s) => s.net_gex_cr);
   const bnfGex = snaps.filter((s) => s.underlying === 'BANKNIFTY').reverse().map((s) => s.net_gex_cr);
   drawLineSeriesChart(
     $<HTMLCanvasElement>('#cvHist'),
     [
-      { label: 'NIFTY', color: '#00F5D0', values: niftyGex },
-      { label: 'BANKNIFTY', color: '#C084FC', values: bnfGex },
+      { label: 'NIFTY GEX (Cr)', color: '#00F5D0', values: niftyGex },
+      { label: 'BANKNIFTY GEX (Cr)', color: '#C084FC', values: bnfGex },
     ],
     'D1 snapshots capture hone par timeline banega'
   );
+
+  // Contract Greek Decomposition selector + canvas
+  const symKey = (activeSnap?.underlying === 'BANKNIFTY' ? 'BANKNIFTY' : S.sym) as UnderlyingSymbol;
+  const ev = S.evals[symKey] || S.evals.NIFTY || S.evals.BANKNIFTY;
+  const gRows = ev?.exp?.ok ? ev.exp.rows : [];
+  const cdSel = $<HTMLSelectElement>('#cdSel');
+  if (cdSel) {
+    if (gRows.length) {
+      const atm = ev?.l1?.atm ?? gRows[Math.floor(gRows.length / 2)].k;
+      const curVal = S.histStrikeSel != null && gRows.some((r) => r.k === S.histStrikeSel) ? S.histStrikeSel : atm;
+      S.histStrikeSel = curVal;
+      cdSel.innerHTML = gRows
+        .map((r) => `<option value="${r.k}" ${r.k === curVal ? 'selected' : ''}>${symKey} ${r.k}${r.k === atm ? ' (ATM)' : ''}</option>`)
+        .join('');
+    } else {
+      cdSel.innerHTML = '<option value="">No chain rows yet</option>';
+    }
+  }
+  const selRow = gRows.find((r) => r.k === S.histStrikeSel) || gRows[Math.floor(gRows.length / 2)] || null;
+  const spotPx = ev?.l1?.spot || 0;
+  const decompBars = selRow
+    ? [
+        { label: 'GEX Cr', ce: +(selRow.cgex / 1e7).toFixed(3), pe: +(selRow.pgex / 1e7).toFixed(3), col: '#00F5D0' },
+        {
+          label: 'DEX/10 Cr',
+          ce: +(((selRow.sC * selRow.deltaC * selRow.effC * spotPx * 0.01) / 1e8) || 0).toFixed(3),
+          pe: +(((selRow.sP * Math.abs(selRow.deltaP) * selRow.effP * spotPx * 0.01) / 1e8) || 0).toFixed(3),
+          col: '#3B9EFF',
+        },
+        {
+          label: 'Vega Cr',
+          ce: +(((selRow.sC * selRow.vegaC * selRow.effC) / 1e7) || 0).toFixed(3),
+          pe: +(((selRow.sP * selRow.vegaP * selRow.effP) / 1e7) || 0).toFixed(3),
+          col: '#C084FC',
+        },
+        {
+          label: 'Theta Cr',
+          ce: +(((selRow.sC * selRow.thetaC * selRow.effC) / 1e7) || 0).toFixed(3),
+          pe: +(((selRow.sP * selRow.thetaP * selRow.effP) / 1e7) || 0).toFixed(3),
+          col: '#FFB020',
+        },
+      ]
+    : [];
+  drawGreekDecompChart($<HTMLCanvasElement>('#cvDecomp'), decompBars);
 }
 
 function renderBacktestTab() {
   const H = S.hist;
+  const hCur = $<HTMLInputElement>('#hCur');
+  if (hCur) {
+    hCur.max = String(Math.max(0, H.bars.length - 1));
+    hCur.value = String(clamp(H.cur, 0, Math.max(0, H.bars.length - 1)));
+  }
   $('#hTag')!.textContent = H.bars.length ? `${H.sym} ${H.date} · ${H.bars.length} real bars` : 'No day loaded';
   $('#lHCur')!.textContent = `${H.cur} / ${Math.max(0, H.bars.length - 1)}`;
   const done = H.trades.filter((t) => t.state !== 'ACTIVE');
-  const wins = done.filter((t) => t.R > 0).length;
+  const wins = done.filter((t) => (t.R || 0) > 0).length;
   const sumR = done.reduce((a, t) => a + (t.R || 0), 0);
+  const grossWin = done.filter((t) => (t.R || 0) > 0).reduce((a, t) => a + (t.R || 0), 0);
+  const grossLoss = Math.abs(done.filter((t) => (t.R || 0) < 0).reduce((a, t) => a + (t.R || 0), 0));
+  const pf = grossLoss > 0 ? (grossWin / grossLoss).toFixed(2) : grossWin > 0 ? '∞' : '—';
+  let peak = 0;
+  let maxDd = 0;
+  let runEq = 0;
+  for (const t of done.slice().reverse()) {
+    runEq += t.R || 0;
+    if (runEq > peak) peak = runEq;
+    maxDd = Math.min(maxDd, runEq - peak);
+  }
   $('#hStats')!.innerHTML = [
     statCard('Real Bars', String(H.bars.length), '#EEF5FF'),
     statCard('Trades', String(H.trades.length), '#3B9EFF'),
     statCard('Win Rate', done.length ? `${((wins / done.length) * 100).toFixed(1)}%` : '—', '#19E68C'),
     statCard('Total R', done.length ? sgn(sumR, 2) : '—', sumR >= 0 ? '#19E68C' : '#FF4757'),
+    statCard('Profit Factor', pf, '#FFB020'),
+    statCard('Max DD', done.length ? `${maxDd.toFixed(2)}R` : '—', '#FF4757'),
   ].join('');
   $('#hSigN')!.textContent = String(H.trades.length);
   $('#hTable tbody')!.innerHTML = H.trades.length
@@ -1351,7 +1550,7 @@ function renderBacktestTab() {
           (t) => `<tr><td class="mono">${getIstParts(t.t).hm}</td><td>${esc(t.strategy)}</td><td>${t.side}</td><td class="mono">${fmt(t.entry, 2)}</td><td class="mono">${fmt(t.sl, 2)}</td><td class="mono">${t.exit != null ? fmt(t.exit, 2) : '—'}</td><td class="mono">${t.R != null ? sgn(t.R, 2) : '—'}</td><td>${t.state}</td></tr>`
         )
         .join('')
-    : '<tr><td colspan="8" class="empty">Load Real Day → Replay dabayein.</td></tr>';
+    : '<tr><td colspan="8" class="empty">Load Real Day dabayein (ya live candles loaded hone par auto-backtest chalega).</td></tr>';
   drawCandlesChart($<HTMLCanvasElement>('#cvHistPrice'), H.bars, { cursor: H.cur });
 
   let eq = 0;
@@ -1494,13 +1693,74 @@ function renderGateRail() {
     .join('');
 }
 
+async function fetchSurfaceFor(sym: UnderlyingSymbol, notify = false) {
+  if (!S.connected) return;
+  try {
+    S.surfaceFetched[sym] = true;
+    const res = await apiJson<any>('/api/market/surface', {
+      method: 'POST',
+      body: JSON.stringify({ symbol: sym }),
+    });
+    S.quotes = res.quotes;
+    recomputeLocalEvaluations();
+    renderSurfaceTab();
+    if (notify) toast(`Surface built (${res.fetched} multi-expiry quotes)`, 'g');
+  } catch (e) {
+    S.surfaceFetched[sym] = false;
+    if (notify) toast(e instanceof Error ? e.message : 'Surface fetch failed', 'e');
+  }
+}
+
+function seedBacktestFromLocalCandles(sym: UnderlyingSymbol) {
+  const realBars = S.candles[sym];
+  if (!realBars?.length) return false;
+  const lastDate = getIstParts(realBars[realBars.length - 1].t).dateStr;
+  S.hist.sym = sym;
+  S.hist.date = lastDate;
+  const dayBars = realBars.filter((b) => getIstParts(b.t).dateStr === lastDate);
+  S.hist.bars = dayBars.length >= 25 ? dayBars : realBars.slice(-75);
+  const hDate = $<HTMLInputElement>('#hDate');
+  if (hDate) hDate.value = S.hist.date;
+  evaluateFullReplay();
+  return true;
+}
+
+function evaluateFullReplay() {
+  const H = S.hist;
+  H.cur = 0;
+  H.trades = [];
+  if (!H.bars.length) return;
+  while (H.cur < H.bars.length - 1) {
+    histStep(true);
+  }
+  const hCur = $<HTMLInputElement>('#hCur');
+  if (hCur) {
+    hCur.max = String(Math.max(0, H.bars.length - 1));
+    hCur.value = String(H.cur);
+  }
+}
+
+async function refreshAiContextBox() {
+  const box = $('#ctxBox');
+  if (!box) return;
+  try {
+    const ctx = await apiJson<any>('/api/ai/context');
+    box.textContent = JSON.stringify(ctx, null, 2);
+  } catch {
+    box.textContent = JSON.stringify({ connected: S.connected, daily: S.daily, evals: S.evals }, null, 2);
+  }
+}
+
 function gotoTab(v: string) {
   $$('#tabs button').forEach((b) => b.classList.toggle('on', b.dataset.v === v));
   $$('.view').forEach((el) => el.classList.toggle('on', el.id === `v-${v}`));
+  $('.wrap')?.classList.toggle('no-rail', v !== 'trade');
   if (v === 'learn') refreshAiStatus();
   if (v === 'hist') refreshSnapshots();
   if (v === 'trade') refreshPortfolio();
-  if (v === 'ai') $('#ctxBox')!.textContent = JSON.stringify({ connected: S.connected, daily: S.daily, evals: S.evals }, null, 2);
+  if (v === 'surface' && S.connected && !S.surfaceFetched[S.sfSym]) fetchSurfaceFor(S.sfSym, false);
+  if (v === 'bt' && !S.hist.bars.length) seedBacktestFromLocalCandles(S.hist.sym);
+  if (v === 'ai') refreshAiContextBox();
   renderActiveView();
 }
 
@@ -1528,11 +1788,20 @@ segInit($('#pcSym'), S.pcSym, (s) => { S.pcSym = s as UnderlyingSymbol; renderDe
 segInit($('#momSym'), S.momSym, (s) => { S.momSym = s as UnderlyingSymbol; renderMomentumTab(); });
 segInit($('#exSym'), S.exSym, (s) => { S.exSym = s as UnderlyingSymbol; renderExpoTab(); });
 segInit($('#exMetric'), S.exMetric, (s) => { S.exMetric = s as ExposureMetric; renderExpoTab(); }, ['GEX', 'DEX', 'VEX', 'CHEX']);
-segInit($('#sfSym'), S.sfSym, (s) => { S.sfSym = s as UnderlyingSymbol; renderSurfaceTab(); });
+segInit($('#sfSym'), S.sfSym, (s) => {
+  S.sfSym = s as UnderlyingSymbol;
+  if (S.connected && !S.surfaceFetched[S.sfSym]) fetchSurfaceFor(S.sfSym, false);
+  renderSurfaceTab();
+});
 segInit($('#stSym'), S.stSym, (s) => { S.stSym = s as UnderlyingSymbol; renderStratTab(); });
 segInit($('#chSym'), S.chSym, (s) => { S.chSym = s as UnderlyingSymbol; renderChainTab(); });
 segInit($('#scSym'), S.scSym, (s) => { S.scSym = s as UnderlyingSymbol; renderScreenTab(); });
-segInit($('#hSym'), S.hSym, (s) => { S.hSym = s as UnderlyingSymbol; S.hist.sym = s as UnderlyingSymbol; });
+segInit($('#hSym'), S.hSym, (s) => {
+  S.hSym = s as UnderlyingSymbol;
+  S.hist.sym = s as UnderlyingSymbol;
+  seedBacktestFromLocalCandles(S.hSym);
+  renderBacktestTab();
+});
 
 // Setup Modal
 const fillSetupInputs = () => {
@@ -1770,18 +2039,16 @@ document.addEventListener('click', async (e) => {
 });
 
 $('#btnRefreshPort')?.addEventListener('click', refreshPortfolio);
-$('#sfBuild')?.addEventListener('click', async () => {
-  try {
-    const res = await apiJson<any>('/api/market/surface', {
-      method: 'POST',
-      body: JSON.stringify({ symbol: S.sfSym }),
-    });
-    S.quotes = res.quotes;
-    renderSurfaceTab();
-    toast(`Surface built (${res.fetched} multi-expiry quotes)`, 'g');
-  } catch (e) {
-    toast(e instanceof Error ? e.message : 'Surface fetch failed', 'e');
-  }
+$('#sfBuild')?.addEventListener('click', () => fetchSurfaceFor(S.sfSym, true));
+
+$('#hsCur')?.addEventListener('input', (e) => {
+  S.histSnapIdx = Number((e.target as HTMLInputElement).value);
+  renderHistoryTab();
+});
+$('#cdSel')?.addEventListener('change', (e) => {
+  const val = Number((e.target as HTMLSelectElement).value);
+  S.histStrikeSel = Number.isFinite(val) && val > 0 ? val : null;
+  renderHistoryTab();
 });
 
 $('#hsNow')?.addEventListener('click', async () => {
@@ -1820,18 +2087,20 @@ $('#hLoad')?.addEventListener('click', async () => {
     });
     S.hist.date = dateStr;
     S.hist.bars = res.bars || [];
-    S.hist.cur = 0;
-    S.hist.trades = [];
-    ($<HTMLInputElement>('#hCur')!).max = String(Math.max(0, S.hist.bars.length - 1));
-    ($<HTMLInputElement>('#hCur')!).value = '0';
+    evaluateFullReplay();
     renderBacktestTab();
-    toast(`Loaded ${S.hist.bars.length} real 5m bars`, 'g');
+    toast(`Loaded ${S.hist.bars.length} real 5m bars · ${S.hist.trades.length} signals`, 'g');
   } catch (e) {
     toast(e instanceof Error ? e.message : 'Load failed', 'e');
   }
 });
 
-function histStep() {
+$('#hCur')?.addEventListener('input', (e) => {
+  S.hist.cur = Number((e.target as HTMLInputElement).value);
+  renderBacktestTab();
+});
+
+function histStep(silent = false) {
   const H = S.hist;
   if (!H.bars.length || H.cur >= H.bars.length - 1) {
     if (H.timer) {
@@ -1839,7 +2108,8 @@ function histStep() {
       H.timer = null;
     }
     H.playing = false;
-    $('#hPlay')!.textContent = '▶ Replay';
+    const playBtn = $('#hPlay');
+    if (playBtn) playBtn.textContent = '▶ Replay';
     return;
   }
   H.cur++;
@@ -1862,6 +2132,11 @@ function histStep() {
       t.exit = hitSl ? t.sl : t.t1;
       const risk = Math.max(1, Math.abs(t.entry - t.sl));
       t.R = +((((t.side === 'BUY_CE' ? t.exit - t.entry : t.entry - t.exit) / risk) - H.cost / 2500)).toFixed(2);
+    } else if (H.cur === H.bars.length - 1) {
+      t.state = 'EOD';
+      t.exit = last.c;
+      const risk = Math.max(1, Math.abs(t.entry - t.sl));
+      t.R = +((((t.side === 'BUY_CE' ? t.exit - t.entry : t.entry - t.exit) / risk) - H.cost / 2500)).toFixed(2);
     }
   }
 
@@ -1878,20 +2153,28 @@ function histStep() {
     }
   }
 
-  ($<HTMLInputElement>('#hCur')!).value = String(H.cur);
-  renderBacktestTab();
+  if (!silent) {
+    ($<HTMLInputElement>('#hCur')!).value = String(H.cur);
+    renderBacktestTab();
+  }
 }
 
 $('#hPlay')?.addEventListener('click', () => {
-  if (!S.hist.bars.length) return toast('Pehle Load Real Day dabayein', 'w');
+  if (!S.hist.bars.length) {
+    if (!seedBacktestFromLocalCandles(S.hist.sym)) return toast('Pehle Load Real Day dabayein', 'w');
+  }
   if (S.hist.playing) {
     if (S.hist.timer) clearInterval(S.hist.timer);
     S.hist.playing = false;
     $('#hPlay')!.textContent = '▶ Replay';
   } else {
+    if (S.hist.cur >= S.hist.bars.length - 1) {
+      S.hist.cur = 0;
+      S.hist.trades = [];
+    }
     S.hist.playing = true;
     $('#hPlay')!.textContent = '⏸ Playing';
-    S.hist.timer = window.setInterval(histStep, Math.max(40, 1000 / S.hist.speed));
+    S.hist.timer = window.setInterval(() => histStep(false), Math.max(40, 1000 / S.hist.speed));
   }
 });
 
@@ -1902,7 +2185,7 @@ async function askCopilot(q: string) {
   const chatEl = $('#chat')!;
   const renderChat = () => {
     chatEl.innerHTML = S.chat
-      .map((m) => `<div class="msg ${m.r === 'u' ? 'u' : 'a'}">${esc(m.t).replace(/\n/g, '<br>')}</div>`)
+      .map((m) => `<div class="msg ${m.r === 'u' ? 'u' : 'a'}">${m.r === 'a' ? renderMd(m.t) : esc(m.t).replace(/\n/g, '<br>')}</div>`)
       .join('');
     chatEl.scrollTop = chatEl.scrollHeight;
   };
@@ -1933,7 +2216,15 @@ $('#aiInput')?.addEventListener('keydown', (e) => {
     askCopilot(q);
   }
 });
-$('#aiQuick')!.innerHTML = ['NIFTY outlook?', 'GEX & Zero-Gamma Flip?', 'Live trading status?', 'AI skill & CV?']
+$('#aiQuick')!.innerHTML = [
+  'NIFTY outlook?',
+  'Full audit findings?',
+  'Unusual volume & OI?',
+  'Strategy review?',
+  'GEX & Zero-Gamma Flip?',
+  'Live trading status?',
+  'AI skill & CV?',
+]
   .map((q) => `<span class="chip" data-q="${esc(q)}">${esc(q)}</span>`)
   .join('');
 $('#aiQuick')?.addEventListener('click', (e) => {
@@ -1992,8 +2283,17 @@ $('#opMaster')?.addEventListener('click', async () => {
 });
 $('#opPoll')?.addEventListener('click', async () => {
   try {
-    const r = await apiJson<{ quotes: Record<string, LiveQuoteRecord>; fetched: number }>('/api/market/poll', { method: 'POST', body: '{}' });
+    const r = await apiJson<{
+      quotes: Record<string, LiveQuoteRecord>;
+      fetched: number;
+      volAvg?: Record<string, number>;
+      straddleSeries?: typeof S.straddleSeries;
+      aiModel?: AiModelState;
+    }>('/api/market/poll', { method: 'POST', body: '{}' });
     S.quotes = r.quotes;
+    if (r.volAvg) S.volAvg = r.volAvg;
+    if (r.straddleSeries) S.straddleSeries = r.straddleSeries;
+    if (r.aiModel) S.aiModel = r.aiModel;
     recomputeLocalEvaluations();
     renderAllViews();
     toast(`Polled ${r.fetched} real quotes`, 'g');
@@ -2287,7 +2587,8 @@ setInterval(() => {
 
 // Initial Boot
 (async function boot() {
-  const prevDay = istDateKey(Date.now() - 86400 * 1000);
+  $('.wrap')?.classList.toggle('no-rail', ($('#tabs button.on')?.getAttribute('data-v') || 'trade') !== 'trade');
+  const prevDay = lastTradingWeekdayIst();
   const hDate = $<HTMLInputElement>('#hDate');
   if (hDate) hDate.value = prevDay;
 
@@ -2303,5 +2604,6 @@ setInterval(() => {
   }
 
   await Promise.all([refreshDeskState(), initMcpTools(), refreshAiStatus()]);
-  addTape('SYSTEM', 'Cloudflare GAMMA GRID PRO ready · Real APIs only');
+  if (!S.hist.bars.length) seedBacktestFromLocalCandles(S.hist.sym);
+  addTape('SYSTEM', 'QDesk Flow / GAMMA GRID PRO V2 ready · Real APIs only');
 })();

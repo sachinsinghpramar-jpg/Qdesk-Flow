@@ -1,4 +1,7 @@
-# Cloudflare Workers Deployment Guide (`Qdesk-Flow` / `gamma-grid-pro`)
+# Cloudflare Workers Deployment Guide (`Qdesk-Flow` V2)
+
+- **V2 Worker (Primary):** `qdesk-flow` -> `qdesk-flow-db` (`c71ffcbc-1dde-4e0e-a7d9-e727a801f9e7`)
+- **V1 Saved Worker / Git Tag:** `gamma-grid-pro` / `v1-gamma-grid-pro` (`gamma-grid-db`)
 
 ## 1. Prerequisites
 

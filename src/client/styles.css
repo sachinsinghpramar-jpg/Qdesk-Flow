@@ -56,6 +56,8 @@ header.top{position:sticky;top:0;z-index:60;backdrop-filter:blur(18px);backgroun
 .btn.sm{padding:4px 9px;font-size:11px;border-radius:8px}
 .btn[disabled]{opacity:.45;cursor:not-allowed;transform:none!important}
 .wrap{position:relative;z-index:1;max-width:1900px;margin:0 auto;padding:16px;display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:16px;align-items:start}
+.wrap.no-rail{grid-template-columns:minmax(0,1fr)}
+.wrap.no-rail aside.rail{display:none}
 main{min-width:0;display:flex;flex-direction:column;gap:16px}
 .card{background:linear-gradient(160deg,rgba(17,32,58,.94),rgba(8,14,26,.96));border:1px solid var(--line);border-radius:var(--r);box-shadow:var(--sh);position:relative;overflow:hidden}
 .card:before{content:'';position:absolute;inset:0 0 auto 0;height:1px;background:linear-gradient(90deg,transparent,#00F5D066,#3B9EFF66,#C084FC55,transparent)}

@@ -3,7 +3,7 @@ import * as entrypoint from './src/index.ts' with { type: 'cf-worker' };
 
 export default defineConfig({
   worker: {
-    name: 'gamma-grid-pro',
+    name: 'qdesk-flow',
     compatibilityDate: '2026-12-01',
     compatibilityFlags: ['nodejs_compat'],
     entrypoint,
@@ -21,9 +21,9 @@ export default defineConfig({
     },
     env: {
       ASSETS: bindings.assets(),
-      DB: bindings.d1({ name: 'gamma-grid-db' }),
+      DB: bindings.d1({ id: 'c71ffcbc-1dde-4e0e-a7d9-e727a801f9e7', name: 'qdesk-flow-db' }),
       TRADING_HUB: bindings.durableObject({
-        worker: 'gamma-grid-pro',
+        worker: 'qdesk-flow',
         exportName: 'TradingHubDO',
       }),
       ANGEL_API_KEY: bindings.text(''),

@@ -1,4 +1,7 @@
-# Qdesk Flow · GAMMA GRID PRO (Cloudflare Workers Edition)
+# Qdesk Flow V2 · GAMMA GRID PRO (Cloudflare Workers Edition)
+
+- **Live V2 Worker:** `qdesk-flow` (`qdesk-flow-db` on Cloudflare D1)
+- **Preserved V1 Snapshot:** `gamma-grid-pro` (`gamma-grid-db`, Git tag `v1-gamma-grid-pro`)
 
 **Production Indian F&O Options Analytics, Self-Learning AI, and Guardrailed Live Trading Platform** running natively on **Cloudflare Workers + Static Assets + Durable Objects (SQLite) + Cloudflare D1**, connected directly to **Angel One SmartAPI & SmartStream WebSocket V2**.
 

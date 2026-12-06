@@ -10,10 +10,20 @@
  */
 
 import type { ExposureSummary } from './exposure';
-import { clamp } from './indicators';
+import {
+  type Candle,
+  clamp,
+  ema,
+  latestSessionCandles,
+  openingRange,
+  sessionVwap,
+  superTrend,
+  wilderAtr,
+  wilderRsi,
+} from './indicators';
 import type { MomentumResult } from './momentum';
-import type { ConsensusVote, Layer1Snapshot, OptionBuySide } from './strategies';
-import { sessionBucket } from './time';
+import type { ConsensusVote, Layer1Snapshot, OptionBuySide, UnderlyingSymbol } from './strategies';
+import { istDateKey, sessionBucket } from './time';
 
 export const AI_FEATURES = [
   'regimeAlign',
@@ -378,12 +388,116 @@ export function runPurgedWalkForwardCv(model: AiModelState): CvResult {
   return res;
 }
 
+/**
+ * Bootstraps Self-Learning AI from REAL Angel One historical 5-minute OHLCV candles
+ * (strictly non-lookahead sequential feature extraction with 15m = 3-bar forward outcomes).
+ * Zero synthetic data — uses actual NSE historical futures/index bars only.
+ */
+export function bootstrapModelFromRealCandles(
+  model: AiModelState,
+  k: UnderlyingSymbol,
+  candles: Candle[],
+  maxSteps: number = 60
+): { added: number; wins: number } {
+  if (!candles || candles.length < 30) return { added: 0, wins: 0 };
+
+  const existingTs = new Set(model.replay.filter((r) => r.k === k).map((r) => r.at));
+  const start = Math.max(24, candles.length - maxSteps * 3 - 4);
+  const horizonBars = 3; // 3 x 5m = 15-minute forward horizon
+  let added = 0;
+  let wins = 0;
+
+  for (let i = start; i + horizonBars < candles.length; i += 3) {
+    const bar = candles[i];
+    if (existingTs.has(bar.t)) continue;
+
+    const slice = candles.slice(Math.max(0, i - 60), i + 1);
+    const closes = slice.map((c) => c.c);
+    const e20 = ema(closes, 20);
+    const e50 = ema(closes, 50);
+    const rsi = wilderRsi(slice, 14) ?? 50;
+    const atr = wilderAtr(slice, 14) || bar.c * 0.0016;
+    const st = superTrend(slice, 10, 3);
+    const barDate = istDateKey(bar.t);
+    const sameDay = slice.filter((c) => istDateKey(c.t) === barDate);
+    const vw = sessionVwap(sameDay.length ? sameDay : slice) ?? bar.c;
+    const orb = openingRange(sameDay.length ? sameDay : slice, 3);
+
+    const bullBias = (e20 && e50 && bar.c > e20 && e20 > e50 ? 1 : 0) + (bar.c > vw ? 1 : 0) + (st?.direction === 'BULL' ? 1 : 0);
+    const bearBias = (e20 && e50 && bar.c < e20 && e20 < e50 ? 1 : 0) + (bar.c < vw ? 1 : 0) + (st?.direction === 'BEAR' ? 1 : 0);
+    if (bullBias === bearBias) continue;
+
+    const side: OptionBuySide = bullBias > bearBias ? 'BUY_CE' : 'BUY_PE';
+    const dir = side === 'BUY_CE' ? 1 : -1;
+
+    const regimeAlign = bullBias >= 2 || bearBias >= 2 ? 1 : 0;
+    const stAlign = (st ? (st.direction === 'BULL' ? 1 : -1) : 0) * dir;
+    const rsiZone = clamp(((rsi - 50) / 35) * dir, -1, 1);
+    const vwapDist = clamp(((bar.c - vw) / Math.max(1, atr)) * dir, -1, 1);
+    const orbSignal =
+      orb.high != null && bar.c > orb.high
+        ? 0.8 * dir
+        : orb.low != null && bar.c < orb.low
+        ? -0.8 * dir
+        : 0;
+    const sb = sessionBucket(bar.t);
+    const sessWin = sb === 'OPEN' ? 0.6 : sb === 'POWER_HOUR' ? 0.4 : sb === 'MIDDAY' ? -0.3 : -0.6;
+    const conv = clamp((Math.abs(bullBias - bearBias) / 3) * 0.8 + (Math.abs(vwapDist) > 0.3 ? 0.2 : 0), 0, 1);
+
+    const vec = [
+      regimeAlign,
+      stAlign,
+      0,
+      orbSignal,
+      0,
+      0,
+      0,
+      rsiZone,
+      vwapDist,
+      0,
+      0,
+      clamp((rsi - 50) / 30, -1, 1) * dir,
+      0,
+      0,
+      sessWin,
+      conv,
+    ];
+
+    const fwd = candles[i + horizonBars];
+    const pctMove = ((fwd.c - bar.c) / bar.c) * 100 * dir;
+    const rEst = clamp((pctMove - 0.08) / 0.16, -1.5, 2.5);
+    const win = rEst > 0 ? 1 : 0;
+
+    applyOnlineUpdate(
+      model,
+      {
+        st: vec,
+        y: win,
+        R: +rEst.toFixed(3),
+        at: bar.t,
+        k,
+        side,
+        source: 'LIVE_MARKET',
+        strategy: stAlign > 0 ? 'HIST_TREND_15M' : 'HIST_VWAP_15M',
+      },
+      0.4
+    );
+    added++;
+    if (win) wins++;
+  }
+
+  if (model.totalSamples >= 12) {
+    runPurgedWalkForwardCv(model);
+  }
+  return { added, wins };
+}
+
 export function distillDailyLesson(
   model: AiModelState,
   istDate: string,
   underlying: string
 ): { title: string; summary: string; winRate: number; expectancyR: number; sampleCount: number } | null {
-  const recent = model.replay.slice(-15);
+  const recent = model.replay.slice(-20);
   if (recent.length < 3) return null;
 
   const wins = recent.filter((x) => x.R > 0);
@@ -393,14 +507,21 @@ export function distillDailyLesson(
 
   let topIdx = 0;
   let topAbs = 0;
+  let negIdx = 0;
+  let negVal = 0;
   for (let i = 0; i < model.weights.length; i++) {
     if (Math.abs(model.weights[i]) > topAbs) {
       topAbs = Math.abs(model.weights[i]);
       topIdx = i;
     }
+    if (model.weights[i] < negVal) {
+      negVal = model.weights[i];
+      negIdx = i;
+    }
   }
   const topLabel = AI_FEATURE_LABELS[topIdx] || 'Momentum';
   const topWeight = model.weights[topIdx] || 0;
+  const negLabel = AI_FEATURE_LABELS[negIdx] || 'VWAP distance';
 
   const byStrat: Record<string, number[]> = {};
   for (const s of recent) {
@@ -418,14 +539,15 @@ export function distillDailyLesson(
 
   const wr = Math.round((wins.length / recent.length) * 100);
   const expR = +avg(recent).toFixed(2);
+  const cvTag = model.cvReady ? 'CV PASS' : `CV ${model.cvPosFolds}/${model.cvFolds}`;
 
   let summary: string;
   if (losses.length > wins.length) {
-    summary = `Recent accuracy ${wr}% (${wins.length}/${recent.length}, ${expR >= 0 ? '+' : ''}${expR}R). Dominant factor "${topLabel}" (${topWeight >= 0 ? '+' : ''}${topWeight.toFixed(2)}) — avoid counter-trend entries without alignment.`;
-  } else if (avg(wins) > 1.1) {
-    summary = `Strong winners avg +${avg(wins).toFixed(2)}R (${wr}% WR). "${topLabel}" leads edge; top playbook today: ${bestStrat} (+${bestAvg.toFixed(2)}R).`;
+    summary = `[${cvTag}] Recent WR ${wr}% (${wins.length}/${recent.length}, ${expR >= 0 ? '+' : ''}${expR}R). Dominant edge: "${topLabel}" (${topWeight >= 0 ? '+' : ''}${topWeight.toFixed(2)}); drag from "${negLabel}" (${negVal.toFixed(2)}). Avoid counter-trend entries without SuperTrend + VWAP.`;
+  } else if (avg(wins) > 1.0) {
+    summary = `[${cvTag}] Strong edge: ${wr}% WR, winners avg +${avg(wins).toFixed(2)}R (${expR >= 0 ? '+' : ''}${expR}R net). Top driver: "${topLabel}" (+${topWeight.toFixed(2)}); best playbook: ${bestStrat} (+${bestAvg.toFixed(2)}R).`;
   } else {
-    summary = `Balanced session (${wr}% WR, ${expR >= 0 ? '+' : ''}${expR}R). Best playbook: ${bestStrat}. Keep strict SL & avoid midday chop.`;
+    summary = `[${cvTag}] Steady session (${wr}% WR, ${expR >= 0 ? '+' : ''}${expR}R). Top driver "${topLabel}", best setup ${bestStrat}. Keep strict SL & avoid midday chop.`;
   }
 
   return {

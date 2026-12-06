@@ -176,6 +176,29 @@ export function inferDealerPositionSign(
   return side === 'CE' ? 1 : -1;
 }
 
+/**
+ * Directional option delta exposure sign (+ = bullish tape/support, - = bearish resistance/demand).
+ * Note: Call delta > 0, Put delta < 0.
+ *  - Customer aggressive buying: +1 (CE buyer is bullish +delta; PE buyer is bearish -|delta|).
+ *  - Customer writing / classic writer equilibrium: -1 (CE seller adds -delta resistance; PE seller adds +|delta| support).
+ */
+export function inferDirectionalDeltaSign(
+  side: 'CE' | 'PE',
+  leg: OptionLegQuote | null,
+  mode: DealerSignMode
+): number {
+  if (mode === 'flow') {
+    const ag = orderBookAggression(leg);
+    const doi = leg && leg.doi != null ? leg.doi : 0;
+    if (doi > 0 && ag > 0.05) return 1;
+    if (doi > 0 && ag < -0.05) return -1;
+    if (doi < 0 && ag > 0.05) return 1;
+    if (doi < 0 && ag < -0.05) return -1;
+  }
+  // Writer resistance/support convention: Calls overhead (-deltaC) vs Puts support (+|deltaP|)
+  return -1;
+}
+
 export function computeExposureSummary(
   rows: ChainStrikeRow[],
   spot: number,
@@ -299,11 +322,13 @@ export function computeExposureSummary(
 
     const sC = inferDealerPositionSign('CE', ce, cfg.signMode);
     const sP = inferDealerPositionSign('PE', pe, cfg.signMode);
+    const dC = inferDirectionalDeltaSign('CE', ce, cfg.signMode);
+    const dP = inferDirectionalDeltaSign('PE', pe, cfg.signMode);
 
     const cgex = sC * gc.gamma * effC * gScale;
     const pgex = sP * gp.gamma * effP * gScale;
-    const cdex = sC * gc.delta * effC * dScale;
-    const pdex = sP * gp.delta * effP * dScale;
+    const cdex = dC * gc.delta * effC * dScale;
+    const pdex = dP * gp.delta * effP * dScale;
     const cvex = sC * gc.vanna * effC * vScale;
     const pvex = sP * gp.vanna * effP * vScale;
     const cchex = sC * gc.charm * effC * spot;
@@ -466,28 +491,31 @@ export function scenarioSweep(
       const gp = bsmGreeks(sp, fw, r.k, exp.T, r.ivP, 'PE');
       if (!gc || !gp) continue;
 
-      let sc = 0;
-      let vc = 0;
-      let vp = 0;
       if (metric === 'DEX') {
-        sc = sp * 0.01;
-        vc = gc.delta;
-        vp = gp.delta;
-      } else if (metric === 'VEX') {
-        sc = sp;
-        vc = gc.vanna;
-        vp = gp.vanna;
-      } else if (metric === 'CHEX') {
-        sc = sp;
-        vc = gc.charm;
-        vp = gp.charm;
+        const dC = inferDirectionalDeltaSign('CE', r.ce, 'classic');
+        const dP = inferDirectionalDeltaSign('PE', r.pe, 'classic');
+        callVal += dC * gc.delta * r.effC * sp * 0.01;
+        putVal += dP * gp.delta * r.effP * sp * 0.01;
       } else {
-        sc = sp * sp * 0.01;
-        vc = gc.gamma;
-        vp = gp.gamma;
+        let sc: number;
+        let vc: number;
+        let vp: number;
+        if (metric === 'VEX') {
+          sc = sp;
+          vc = gc.vanna;
+          vp = gp.vanna;
+        } else if (metric === 'CHEX') {
+          sc = sp;
+          vc = gc.charm;
+          vp = gp.charm;
+        } else {
+          sc = sp * sp * 0.01;
+          vc = gc.gamma;
+          vp = gp.gamma;
+        }
+        callVal += r.sC * vc * r.effC * sc;
+        putVal += r.sP * vp * r.effP * sc;
       }
-      callVal += r.sC * vc * r.effC * sc;
-      putVal += r.sP * vp * r.effP * sc;
     }
 
     pts.push({

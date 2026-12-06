@@ -3,10 +3,12 @@ import { parseSmartStreamPacket } from '../src/angel/binary';
 import { mapRestQuoteItem } from '../src/angel/client';
 import { streamParseScripMaster } from '../src/angel/master';
 import { bsmGreeks, inferImpliedForward, solveImpliedVol } from '../src/quant/bsm';
-import { computeExposureSummary } from '../src/quant/exposure';
+import { computeExposureSummary, inferDirectionalDeltaSign } from '../src/quant/exposure';
+import { buildCoreSubscriptionTokens, buildSubscriptionTokens } from '../src/quant/deskEngine';
 import { latestSessionCandles, roundTick, sessionVwap, wilderAtr, wilderRsi } from '../src/quant/indicators';
 import {
   applyOnlineUpdate,
+  bootstrapModelFromRealCandles,
   createInitialAiModelState,
   predictWinProbability,
   runPurgedWalkForwardCv,
@@ -188,6 +190,19 @@ describe('Intraday Indicators & Exposure Scaling', () => {
     expect(exp.callWall).toBeDefined();
     expect(exp.putWall).toBeDefined();
     expect(exp.maxPain).toBeDefined();
+    // Put OI dominates (600k PE vs 400k CE per strike), so directional DEX support is net positive in classic mode
+    expect(inferDirectionalDeltaSign('CE', null, 'classic')).toBe(-1);
+    expect(inferDirectionalDeltaSign('PE', null, 'classic')).toBe(-1);
+    expect(
+      inferDirectionalDeltaSign(
+        'CE',
+        { token: '1', symbol: 'NCE', strike: 26000, type: 'CE', lot: 65, ltp: 100, close: 95, oi: 1000, doi: 500, vol: 5000, atp: 99, bid: 100, ask: 100.1, tbq: 9000, tsq: 2000, volAvg: 2000, ageMs: 100, src: 'TEST' },
+        'flow'
+      )
+    ).toBe(1);
+    expect(exp.putDex).toBeGreaterThan(0);
+    expect(exp.callDex).toBeLessThan(0);
+    expect(exp.netDex).toBeGreaterThan(0);
   });
 });
 
@@ -296,5 +311,41 @@ describe('Self-Learning AI & Purged Walk-Forward CV', () => {
     const pGood = predictWinProbability(model, [1, ...Array(15).fill(0)]);
     const pBad = predictWinProbability(model, [-1, ...Array(15).fill(0)]);
     expect(pGood).toBeGreaterThan(pBad);
+  });
+
+  it('bootstraps strictly non-lookahead samples from real 5-minute OHLCV candles and prioritizes ATM strikes', () => {
+    const model = createInitialAiModelState(0.1, 0.15);
+    const startMs = istDateTimeToUtcMs('2026-12-04', '09:15');
+    const candles = Array.from({ length: 65 }, (_, i) => {
+      const c = 25800 + i * 6 + Math.sin(i * 0.4) * 5;
+      return { t: startMs + i * 5 * 60_000, o: c - 2, h: c + 8, l: c - 5, c, v: 12000 + i * 100 };
+    });
+    const res = bootstrapModelFromRealCandles(model, 'NIFTY', candles, 20);
+    expect(res.added).toBeGreaterThan(0);
+    expect(model.marketSamples).toBe(res.added);
+
+    const fakeMaster: any = {
+      u: {
+        NIFTY: {
+          indexToken: '99926000',
+          step: 50,
+          exps: [1],
+          futs: [{ token: 'FUT1', symbol: 'NIFTYFUT', expMs: 1, lot: 65 }],
+          opts: [25500, 25800, 26000, 26200, 26500].flatMap((k, idx) => [
+            { token: `C${idx}`, symbol: `N${k}CE`, k, type: 'CE', expMs: 1, lot: 65 },
+            { token: `P${idx}`, symbol: `N${k}PE`, k, type: 'PE', expMs: 1, lot: 65 },
+          ]),
+          cons: { RELIANCE: '2885' },
+        },
+        BANKNIFTY: { indexToken: '99926009', step: 100, exps: [], futs: [], opts: [], cons: {} },
+      },
+    };
+    const core = buildCoreSubscriptionTokens(fakeMaster);
+    expect(core.nseCm).toContain('99926000');
+    expect(core.nseFo).toContain('FUT1');
+    const sub = buildSubscriptionTokens(fakeMaster, {}, 0, 1, { NIFTY: 26010 });
+    expect(sub.spotsResolved).toBe(false); // BANKNIFTY had no fallback spot
+    expect(sub.nseFo).toContain('C2'); // 26000 CE (ATM) included instead of only midpoint
+    expect(sub.nseFo).not.toContain('C0'); // 25500 far OTM excluded
   });
 });

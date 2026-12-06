@@ -166,7 +166,9 @@ export class ScripUniverseBuilder {
       // Retain up to top 5 expiries to keep master JSON lightweight (~300 KB) for fast browser/DO sync
       const exps = allExps.slice(0, 5);
       const allowedExp = new Set(exps);
-      const opts = this.opts[nm].filter((o) => allowedExp.has(o.expMs));
+      const opts = this.opts[nm]
+        .filter((o) => allowedExp.has(o.expMs))
+        .sort((a, b) => a.expMs - b.expMs || a.k - b.k || (a.type === 'CE' ? -1 : 1));
 
       let step = nm === 'NIFTY' ? 50 : 100;
       if (exps.length > 0) {

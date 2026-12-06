@@ -338,6 +338,10 @@ export function mapRestQuoteItem(f: AngelQuoteItem) {
   };
 }
 
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export async function fetchAngelQuotesFull(
   session: AngelSession,
   exchangeTokens: Record<string, string[]>
@@ -347,11 +351,14 @@ export async function fetchAngelQuotesFull(
 
   for (const [exch, rawTokens] of Object.entries(exchangeTokens)) {
     const tokens = Array.from(new Set(rawTokens)).filter(Boolean);
+    const missingForExch: string[] = [];
+
     for (let i = 0; i < tokens.length; i += 50) {
+      if (i > 0) await sleepMs(320);
       const chunk = tokens.slice(i, i + 50);
       const data = await angelRequest<{
         fetched?: AngelQuoteItem[];
-        unfetched?: unknown[];
+        unfetched?: Array<string | { symbolToken?: string }>;
       }>(ANGEL_EP.quote, {
         method: 'POST',
         apiKey: session.apiKey,
@@ -366,8 +373,40 @@ export async function fetchAngelQuotesFull(
           fetched.push(mapRestQuoteItem(item));
         }
       }
-      if (data?.unfetched) {
-        unfetched.push(...data.unfetched);
+      if (data?.unfetched?.length) {
+        for (const u of data.unfetched) {
+          const tok = typeof u === 'string' ? u : u?.symbolToken;
+          if (tok) missingForExch.push(String(tok));
+          else unfetched.push(u);
+        }
+      }
+    }
+
+    // Retry any transiently dropped tokens once after brief rate-limit cooldown
+    if (missingForExch.length > 0 && missingForExch.length <= 100) {
+      for (let i = 0; i < missingForExch.length; i += 50) {
+        await sleepMs(450);
+        const chunk = missingForExch.slice(i, i + 50);
+        const retryData = await angelRequest<{
+          fetched?: AngelQuoteItem[];
+          unfetched?: unknown[];
+        }>(ANGEL_EP.quote, {
+          method: 'POST',
+          apiKey: session.apiKey,
+          jwtToken: session.jwtToken,
+          body: {
+            mode: 'FULL',
+            exchangeTokens: { [exch]: chunk },
+          },
+        }).catch(() => null);
+        if (retryData?.fetched) {
+          for (const item of retryData.fetched) {
+            fetched.push(mapRestQuoteItem(item));
+          }
+        }
+        if (retryData?.unfetched) {
+          unfetched.push(...retryData.unfetched);
+        }
       }
     }
   }

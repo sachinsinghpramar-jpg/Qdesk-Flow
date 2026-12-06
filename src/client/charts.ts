@@ -442,3 +442,167 @@ export function drawLineSeriesChart(
   }
   drawGridY(ctx, w, h, pl, pr, pt, pb, mn, mx, 4);
 }
+
+export function drawExpiryBarChart(
+  cv: HTMLCanvasElement | null,
+  byExp: Array<{ exp: number; net: number; cg: number; pg: number; n: number }>,
+  fmtDate: (ms: number) => string
+) {
+  const f = fitCanvas(cv);
+  if (!f) return;
+  const { ctx, w, h } = f;
+  if (!byExp.length) {
+    drawNoData(ctx, w, h, 'Multi-expiry data pending');
+    return;
+  }
+  ctx.clearRect(0, 0, w, h);
+  const pl = 54;
+  const pr = 14;
+  const pt = 18;
+  const pb = 28;
+  const vals = byExp.map((e) => e.net / 1e7);
+  let mn = Math.min(0, ...vals);
+  let mx = Math.max(0, ...vals);
+  const pad = (mx - mn) * 0.15 || 1;
+  mn -= pad;
+  mx += pad;
+
+  const Y = (v: number) => h - pb - ((v - mn) / (mx - mn)) * (h - pt - pb);
+  drawGridY(ctx, w, h, pl, pr, pt, pb, mn, mx, 4);
+  const zero = Y(0);
+  ctx.strokeStyle = '#2A4A72';
+  ctx.beginPath();
+  ctx.moveTo(pl, zero);
+  ctx.lineTo(w - pr, zero);
+  ctx.stroke();
+
+  const bw = (w - pl - pr) / byExp.length;
+  byExp.forEach((e, i) => {
+    const v = e.net / 1e7;
+    const x = pl + i * bw;
+    ctx.fillStyle = v >= 0 ? 'rgba(25,230,140,.85)' : 'rgba(255,71,87,.85)';
+    ctx.fillRect(x + bw * 0.2, Math.min(Y(v), zero), Math.max(4, bw * 0.6), Math.max(2, Math.abs(Y(v) - zero)));
+
+    ctx.fillStyle = '#EEF5FF';
+    ctx.font = 'bold 10px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(`${v.toFixed(1)}Cr`, x + bw / 2, v >= 0 ? Y(v) - 4 : Y(v) + 12);
+    ctx.fillStyle = '#A2BCD8';
+    ctx.font = '10px "JetBrains Mono", monospace';
+    ctx.fillText(fmtDate(e.exp).slice(5), x + bw / 2, h - 8);
+  });
+  ctx.textAlign = 'left';
+}
+
+export function drawStraddleChart(
+  cv: HTMLCanvasElement | null,
+  series: Array<{ t: number; c: number; vw: number }>,
+  livePrem: number | null
+) {
+  const f = fitCanvas(cv);
+  if (!f) return;
+  const { ctx, w, h } = f;
+  if (!series.length && livePrem == null) {
+    drawNoData(ctx, w, h, 'ATM Straddle VWAP awaiting candles/ticks');
+    return;
+  }
+  const pts = series.length ? series : [{ t: Date.now(), c: livePrem!, vw: livePrem! }];
+  const vals = pts.map((p) => p.c);
+  const vws = pts.map((p) => p.vw || p.c);
+  const upper = vws.map((v) => v * 1.012);
+  const lower = vws.map((v) => v * 0.988);
+  const all = vals.concat(upper, lower);
+
+  ctx.clearRect(0, 0, w, h);
+  const pl = 48;
+  const pr = 14;
+  const pt = 14;
+  const pb = 22;
+  let mn = Math.min(...all);
+  let mx = Math.max(...all);
+  if (mn === mx) {
+    mn *= 0.98;
+    mx *= 1.02;
+  }
+  const X = (i: number) => pl + (pts.length > 1 ? (i / (pts.length - 1)) * (w - pl - pr) : (w - pl - pr) / 2);
+  const Y = (v: number) => h - pb - ((v - mn) / (mx - mn)) * (h - pt - pb);
+  drawGridY(ctx, w, h, pl, pr, pt, pb, mn, mx, 4);
+
+  const trace = (arr: number[], col: string, dash: number[] = [], width = 1.8) => {
+    ctx.beginPath();
+    arr.forEach((v, i) => {
+      const x = X(i);
+      const y = Y(v);
+      i ? ctx.lineTo(x, y) : ctx.moveTo(x, y);
+    });
+    ctx.strokeStyle = col;
+    ctx.lineWidth = width;
+    ctx.setLineDash(dash);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  };
+
+  trace(upper, 'rgba(255,46,136,.65)', [3, 3], 1.2);
+  trace(lower, 'rgba(255,46,136,.65)', [3, 3], 1.2);
+  trace(vws, '#FFB020', [5, 3], 1.6);
+  if (pts.length > 1) {
+    trace(vals, '#00F5D0', [], 2.1);
+  } else {
+    ctx.fillStyle = '#00F5D0';
+    ctx.beginPath();
+    ctx.arc(X(0), Y(vals[0]), 4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  const last = pts[pts.length - 1];
+  ctx.fillStyle = '#6E88A6';
+  ctx.font = '10px "JetBrains Mono", monospace';
+  ctx.fillText(getIstParts(pts[0].t).hm, pl, h - 7);
+  ctx.textAlign = 'right';
+  ctx.fillText(`${getIstParts(last.t).hm} · ₹${last.c.toFixed(1)}`, w - pr, h - 7);
+  ctx.textAlign = 'left';
+}
+
+export function drawGreekDecompChart(
+  cv: HTMLCanvasElement | null,
+  bars: Array<{ label: string; ce: number; pe: number; col: string }>
+) {
+  const f = fitCanvas(cv);
+  if (!f) return;
+  const { ctx, w, h } = f;
+  if (!bars.length) {
+    drawNoData(ctx, w, h, 'Select strike to inspect Greek attribution');
+    return;
+  }
+  ctx.clearRect(0, 0, w, h);
+  const pl = 44;
+  const pr = 12;
+  const pt = 18;
+  const pb = 26;
+  const mxAbs = Math.max(0.01, ...bars.flatMap((b) => [Math.abs(b.ce), Math.abs(b.pe)]));
+  const Y = (v: number) => h - pb - ((v + mxAbs) / (2 * mxAbs)) * (h - pt - pb);
+  const zero = Y(0);
+  drawGridY(ctx, w, h, pl, pr, pt, pb, -mxAbs, mxAbs, 4);
+
+  ctx.strokeStyle = '#2A4A72';
+  ctx.beginPath();
+  ctx.moveTo(pl, zero);
+  ctx.lineTo(w - pr, zero);
+  ctx.stroke();
+
+  const gw = (w - pl - pr) / bars.length;
+  bars.forEach((b, i) => {
+    const x = pl + i * gw;
+    const bw = Math.max(6, gw * 0.28);
+    ctx.fillStyle = b.col;
+    ctx.fillRect(x + gw * 0.16, Math.min(Y(b.ce), zero), bw, Math.max(2, Math.abs(Y(b.ce) - zero)));
+    ctx.fillStyle = 'rgba(200,220,255,.55)';
+    ctx.fillRect(x + gw * 0.52, Math.min(Y(b.pe), zero), bw, Math.max(2, Math.abs(Y(b.pe) - zero)));
+
+    ctx.fillStyle = '#A2BCD8';
+    ctx.font = '10px "JetBrains Mono", monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(b.label, x + gw / 2, h - 8);
+  });
+  ctx.textAlign = 'left';
+}

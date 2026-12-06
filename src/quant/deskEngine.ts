@@ -450,11 +450,8 @@ export function evaluateFullUnderlying(params: {
   return { l1, exp, mom, cons, strats };
 }
 
-export function buildSubscriptionTokens(
-  master: ParsedMasterUniverse | null,
-  quotes: Record<string, LiveQuoteRecord>,
-  expIdx: number,
-  win: number
+export function buildCoreSubscriptionTokens(
+  master: ParsedMasterUniverse | null
 ): { nseCm: string[]; nseFo: string[] } {
   const cm = new Set<string>();
   const fo = new Set<string>();
@@ -468,18 +465,48 @@ export function buildSubscriptionTokens(
     for (const sym of CONSTITUENTS[k] || []) {
       if (u.cons[sym]) cm.add(u.cons[sym]);
     }
-    const atm = atmOf(master, quotes, k, expIdx);
+  }
+  return { nseCm: Array.from(cm), nseFo: Array.from(fo) };
+}
+
+export function buildSubscriptionTokens(
+  master: ParsedMasterUniverse | null,
+  quotes: Record<string, LiveQuoteRecord>,
+  expIdx: number,
+  win: number,
+  candleFallbackSpots?: Partial<Record<UnderlyingSymbol, number>>
+): { nseCm: string[]; nseFo: string[]; spotsResolved: boolean } {
+  const core = buildCoreSubscriptionTokens(master);
+  const cm = new Set<string>(core.nseCm);
+  const fo = new Set<string>(core.nseFo);
+  if (!master) return { nseCm: [], nseFo: [], spotsResolved: false };
+
+  let spotsResolved = true;
+  for (const k of ['NIFTY', 'BANKNIFTY'] as UnderlyingSymbol[]) {
+    const u = master.u[k];
+    if (!u) continue;
+    const quoteSpot = spotOf(master, quotes, k, expIdx);
+    const estSpot = quoteSpot ?? candleFallbackSpots?.[k] ?? null;
+    if (estSpot == null) spotsResolved = false;
+
+    const atm = estSpot != null ? Math.round(estSpot / u.step) * u.step : null;
     const pool = chainOptionsForExpiry(master, k, expIdx);
-    const fallbackCenter =
-      atm ?? (pool.length ? pool[Math.floor(pool.length / 2)].k : null);
+    if (!pool.length) continue;
+
+    let center = atm;
+    if (center == null) {
+      const ks = Array.from(new Set(pool.map((o) => o.k))).sort((a, b) => a - b);
+      center = ks[Math.floor(ks.length / 2)];
+    }
+
     for (const o of pool) {
-      if (fallbackCenter == null || Math.abs(o.k - fallbackCenter) <= win * u.step) {
+      if (Math.abs(o.k - center) <= win * u.step) {
         fo.add(o.token);
       }
     }
   }
 
-  return { nseCm: Array.from(cm), nseFo: Array.from(fo) };
+  return { nseCm: Array.from(cm), nseFo: Array.from(fo), spotsResolved };
 }
 
 export function todayDateIst(nowMs: number = Date.now()): string {

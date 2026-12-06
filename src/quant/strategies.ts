@@ -590,13 +590,14 @@ export function evaluatePlaybooks(
       const a2 = exp.flip != null && spot < exp.flip;
       const a3 = l1.vwap != null && fut < l1.vwap;
       const a4 = l1.rsi != null && l1.rsi < 45;
+      const a5 = !!lb && lb.c >= lb.o;
       c.push(
         { t: 'Positive γ', ok: a1, v: `${(exp.netGex / 1e7).toFixed(1)}Cr` },
         { t: 'Below γ flip', ok: a2, v: exp.flip != null ? `${Math.round(spot)} vs ${exp.flip}` : '—' },
         { t: 'Below VWAP', ok: a3, v: l1.vwap != null ? l1.vwap.toFixed(1) : '—' },
-        { t: 'RSI < 45', ok: a4, v: l1.rsi != null ? l1.rsi.toFixed(1) : '—' }
+        { t: 'RSI < 45 & Hold', ok: a4 && a5, v: `${l1.rsi != null ? l1.rsi.toFixed(1) : '—'} · ${lb ? (lb.c >= lb.o ? 'green' : 'red') : '—'}` }
       );
-      const score = (a1 ? 35 : 0) + (a2 ? 35 : 0) + (a3 ? 15 : 0) + (a4 ? 15 : 0);
+      const score = (a1 ? 30 : 0) + (a2 ? 30 : 0) + (a3 ? 15 : 0) + (a4 ? 15 : 0) + (a5 ? 10 : 0);
       return mk(s, a1 && a2 && score >= 70 ? 'FIRE' : a1 && a2 ? 'ARMED' : 'WATCH', score, c, 'BUY_CE');
     }
 
@@ -604,17 +605,18 @@ export function evaluatePlaybooks(
       const b1 = exp.netGex < 0;
       const b2 = l1.orbH != null && fut > l1.orbH;
       const b3 = l1.orbL != null && fut < l1.orbL;
-      const b4 = l1.regime !== 'CHOPPY';
-      const b5 = l1.buildup === 'LONG BUILDUP' || l1.buildup === 'SHORT BUILDUP' || l1.buildup === 'SHORT COVERING';
+      const side: OptionBuySide = b3 ? 'BUY_PE' : 'BUY_CE';
+      const stAlign = l1.superTrend ? (side === 'BUY_CE' ? l1.superTrend.direction === 'BULL' : l1.superTrend.direction === 'BEAR') : false;
+      const b4 = l1.regime !== 'CHOPPY' || stAlign;
+      const b5 = l1.buildup === 'LONG BUILDUP' || l1.buildup === 'SHORT BUILDUP' || l1.buildup === 'SHORT COVERING' || (l1.vwap != null && (side === 'BUY_CE' ? fut > l1.vwap : fut < l1.vwap));
       c.push(
         { t: 'Negative γ', ok: b1, v: `${(exp.netGex / 1e7).toFixed(1)}Cr` },
         { t: 'ORB break', ok: b2 || b3, v: b2 ? 'above' : b3 ? 'below' : 'inside' },
-        { t: 'Trend regime', ok: b4, v: l1.regime },
-        { t: 'OI supports', ok: b5, v: l1.buildup }
+        { t: 'Trend / SuperTrend', ok: b4 && stAlign, v: `${l1.regime} · ${l1.superTrend?.direction ?? '—'}` },
+        { t: 'VWAP / OI aligns', ok: b5, v: l1.buildup }
       );
-      const score = (b1 ? 35 : 0) + (b2 || b3 ? 40 : 0) + (b4 ? 15 : 0) + (b5 ? 10 : 0);
-      const side: OptionBuySide = b3 ? 'BUY_PE' : 'BUY_CE';
-      return mk(s, b1 && (b2 || b3) && score >= 70 ? 'FIRE' : b2 || b3 ? 'ARMED' : 'WATCH', score, c, side);
+      const score = (b1 ? 30 : 0) + (b2 || b3 ? 35 : 0) + (stAlign ? 20 : 0) + (b5 ? 15 : 0);
+      return mk(s, b1 && (b2 || b3) && stAlign && score >= 70 ? 'FIRE' : b2 || b3 ? 'ARMED' : 'WATCH', score, c, side);
     }
 
     if (s.id === 'WALL_FADE') {
@@ -622,13 +624,13 @@ export function evaluatePlaybooks(
       const w2 = exp.callWall != null && Math.abs(spot - exp.callWall) / spot < 0.0025;
       const w3 = !!lb && lb.c < lb.o;
       const w4 = exp.netGex > 0;
-      const w5 = l1.rsi != null && l1.rsi > 62;
+      const w5 = (l1.rsi != null && l1.rsi > 60) || (l1.vwap != null && fut < l1.vwap);
       c.push(
         { t: 'Call wall', ok: w1, v: exp.callWall != null ? String(exp.callWall) : '—' },
         { t: 'At wall < 0.25%', ok: w2, v: exp.callWall != null ? `${(Math.abs(spot - exp.callWall) / spot * 100).toFixed(2)}%` : '—' },
         { t: 'Red 5m candle', ok: w3, v: lb ? (lb.c < lb.o ? 'red' : 'green') : '—' },
         { t: 'Positive γ', ok: w4, v: exp.regime },
-        { t: 'RSI > 62', ok: w5, v: l1.rsi != null ? l1.rsi.toFixed(1) : '—' }
+        { t: 'RSI > 60 or < VWAP', ok: w5, v: l1.rsi != null ? l1.rsi.toFixed(1) : '—' }
       );
       const score = (w1 ? 15 : 0) + (w2 ? 35 : 0) + (w3 ? 20 : 0) + (w4 ? 15 : 0) + (w5 ? 15 : 0);
       return mk(s, w1 && w2 && w3 && score >= 70 ? 'FIRE' : w1 && w2 ? 'ARMED' : 'WATCH', score, c, 'BUY_PE');
@@ -639,108 +641,115 @@ export function evaluatePlaybooks(
       const p2 = exp.putWall != null && Math.abs(spot - exp.putWall) / spot < 0.0025;
       const p3 = !!lb && lb.c > lb.o;
       const p4 = exp.netGex > 0;
-      const p5 = l1.rsi != null && l1.rsi < 38;
+      const p5 = (l1.rsi != null && l1.rsi < 40) || (l1.vwap != null && fut > l1.vwap);
       c.push(
         { t: 'Put wall', ok: p1, v: exp.putWall != null ? String(exp.putWall) : '—' },
         { t: 'At wall < 0.25%', ok: p2, v: exp.putWall != null ? `${(Math.abs(spot - exp.putWall) / spot * 100).toFixed(2)}%` : '—' },
         { t: 'Green 5m candle', ok: p3, v: lb ? (lb.c > lb.o ? 'green' : 'red') : '—' },
         { t: 'Positive γ', ok: p4, v: exp.regime },
-        { t: 'RSI < 38', ok: p5, v: l1.rsi != null ? l1.rsi.toFixed(1) : '—' }
+        { t: 'RSI < 40 or > VWAP', ok: p5, v: l1.rsi != null ? l1.rsi.toFixed(1) : '—' }
       );
       const score = (p1 ? 15 : 0) + (p2 ? 35 : 0) + (p3 ? 20 : 0) + (p4 ? 15 : 0) + (p5 ? 15 : 0);
       return mk(s, p1 && p2 && p3 && score >= 70 ? 'FIRE' : p1 && p2 ? 'ARMED' : 'WATCH', score, c, 'BUY_CE');
     }
 
     if (s.id === 'PIN_PLAY') {
-      const q1 = dte < 1.2;
+      const q1 = dte < 1.3;
       const q2 = exp.netGex > 0;
-      const q3 = exp.maxPain != null && Math.abs(spot - exp.maxPain) / spot > 0.002 && Math.abs(spot - exp.maxPain) / spot < 0.008;
+      const distPain = exp.maxPain != null ? Math.abs(spot - exp.maxPain) / spot : 0;
+      const q3 = exp.maxPain != null && distPain > 0.0015 && distPain < 0.012;
       const toPain: OptionBuySide = exp.maxPain != null && spot < exp.maxPain ? 'BUY_CE' : 'BUY_PE';
       const q4 = l1.vwap != null && (toPain === 'BUY_CE' ? fut > l1.vwap : fut < l1.vwap);
       c.push(
-        { t: 'DTE < 1.2d', ok: q1, v: `${dte.toFixed(2)}d` },
+        { t: 'DTE < 1.3d', ok: q1, v: `${dte.toFixed(2)}d` },
         { t: 'Positive γ', ok: q2, v: exp.regime },
-        { t: 'Pull toward Max Pain', ok: q3, v: exp.maxPain != null ? `${exp.maxPain}` : '—' },
+        { t: 'Pull toward Max Pain', ok: q3, v: exp.maxPain != null ? `${exp.maxPain} (${(distPain * 100).toFixed(2)}%)` : '—' },
         { t: 'VWAP supports drift', ok: q4, v: toPain }
       );
       const score = (q1 ? 30 : 0) + (q2 ? 25 : 0) + (q3 ? 25 : 0) + (q4 ? 20 : 0);
-      return mk(s, q1 && q2 && q3 && q4 && score >= 70 ? 'FIRE' : q1 && q2 ? 'ARMED' : 'WATCH', score, c, toPain, atm);
+      return mk(s, q1 && q2 && q3 && q4 && score >= 70 ? 'FIRE' : q1 && q2 ? 'ARMED' : 'WATCH', score, c, toPain);
     }
 
     if (s.id === 'DEX_FLOW') {
-      const d1 = Math.abs(dn) > 0.22;
-      const d2 = dn > 0 ? l1.peD > l1.ceD : l1.ceD > l1.peD;
-      const d3 = l1.regime !== 'CHOPPY';
+      const d1 = Math.abs(dn) > 0.18;
+      const hasDoi = Math.abs(l1.peD) + Math.abs(l1.ceD) > 0;
+      const d2 = hasDoi
+        ? dn > 0
+          ? l1.peD > l1.ceD
+          : l1.ceD > l1.peD
+        : l1.pcr != null && (dn > 0 ? l1.pcr > 1.02 : l1.pcr < 0.98);
+      const d3 = l1.regime !== 'CHOPPY' || l1.superTrend?.direction === (dn > 0 ? 'BULL' : 'BEAR');
       const d4 = l1.vwap != null && (dn > 0 ? fut > l1.vwap : fut < l1.vwap);
       c.push(
-        { t: '|DEX| > 22%', ok: d1, v: `${(dn * 100).toFixed(1)}%` },
-        { t: 'ΔOI confirms', ok: d2, v: `C ${Math.round(l1.ceD)} / P ${Math.round(l1.peD)}` },
-        { t: 'Trend', ok: d3, v: l1.regime },
+        { t: '|DEX| > 18%', ok: d1, v: `${(dn * 100).toFixed(1)}%` },
+        { t: hasDoi ? 'ΔOI confirms' : 'PCR confirms', ok: d2, v: hasDoi ? `C ${Math.round(l1.ceD)} / P ${Math.round(l1.peD)}` : `PCR ${l1.pcr?.toFixed(2) ?? '—'}` },
+        { t: 'Trend / SuperTrend', ok: d3, v: `${l1.regime} · ${l1.superTrend?.direction ?? '—'}` },
         { t: 'VWAP aligned', ok: d4, v: l1.vwap != null ? l1.vwap.toFixed(1) : '—' }
       );
-      const score = (d1 ? 40 : 0) + (d2 ? 25 : 0) + (d3 ? 20 : 0) + (d4 ? 15 : 0);
-      return mk(s, d1 && d2 && score >= 70 ? 'FIRE' : d1 ? 'ARMED' : 'WATCH', score, c, dn > 0 ? 'BUY_CE' : 'BUY_PE');
+      const score = (d1 ? 35 : 0) + (d2 ? 25 : 0) + (d3 ? 20 : 0) + (d4 ? 20 : 0);
+      return mk(s, d1 && d2 && d4 && score >= 70 ? 'FIRE' : d1 ? 'ARMED' : 'WATCH', score, c, dn > 0 ? 'BUY_CE' : 'BUY_PE');
     }
 
     if (s.id === 'VANNA_SQUEEZE') {
       const v1 = exp.netVex > 0;
-      const v2 = exp.ivMed < 0.18;
-      const v3 = l1.regime === 'BULL' || (l1.rsi != null && l1.rsi > 55);
+      const v2 = exp.ivMed < 0.19;
+      const v3 = l1.regime === 'BULL' || l1.superTrend?.direction === 'BULL' || (l1.rsi != null && l1.rsi > 55);
       const v4 = exp.netGex < 0;
       c.push(
         { t: 'Positive VEX', ok: v1, v: `${(exp.netVex / 1e7).toFixed(2)}Cr` },
-        { t: 'IV < 18%', ok: v2, v: `${(exp.ivMed * 100).toFixed(1)}%` },
-        { t: 'Bullish tape', ok: v3, v: l1.regime },
+        { t: 'IV < 19%', ok: v2, v: `${(exp.ivMed * 100).toFixed(1)}%` },
+        { t: 'Bullish tape', ok: v3, v: `${l1.regime} · ${l1.superTrend?.direction ?? '—'}` },
         { t: 'Negative γ', ok: v4, v: exp.regime }
       );
-      const score = (v1 ? 35 : 0) + (v2 ? 25 : 0) + (v3 ? 25 : 0) + (v4 ? 15 : 0);
-      return mk(s, v1 && v3 && score >= 70 ? 'FIRE' : v1 ? 'ARMED' : 'WATCH', score, c, 'BUY_CE');
+      const score = (v1 ? 30 : 0) + (v2 ? 25 : 0) + (v3 ? 30 : 0) + (v4 ? 15 : 0);
+      return mk(s, v1 && v2 && v3 && score >= 70 ? 'FIRE' : v1 ? 'ARMED' : 'WATCH', score, c, 'BUY_CE');
     }
 
     if (s.id === 'CHARM_DRIFT') {
       const h1 = dte < 1.5;
-      const h2 = Math.abs(exp.netChex) > Math.abs(exp.netVex) * 0.5;
+      const h2 = Math.abs(exp.netChex) > Math.abs(exp.netVex) * 0.45;
       const h3 = exp.netChex >= 0;
+      const stAlign = l1.superTrend ? (h3 ? l1.superTrend.direction === 'BULL' : l1.superTrend.direction === 'BEAR') : false;
       const h4 = l1.vwap != null && (h3 ? fut >= l1.vwap : fut <= l1.vwap);
       c.push(
         { t: 'DTE < 1.5d', ok: h1, v: `${dte.toFixed(2)}d` },
         { t: 'CHEX dominant', ok: h2, v: `${(exp.netChex / 1e7).toFixed(2)}Cr` },
-        { t: 'Charm bias', ok: true, v: h3 ? 'up' : 'down' },
+        { t: 'SuperTrend agrees', ok: stAlign, v: `${h3 ? 'up' : 'down'} · ${l1.superTrend?.direction ?? '—'}` },
         { t: 'VWAP aligned', ok: h4, v: l1.vwap != null ? l1.vwap.toFixed(1) : '—' }
       );
-      const score = (h1 ? 35 : 0) + (h2 ? 30 : 0) + (h4 ? 25 : 0) + 10;
-      return mk(s, h1 && h2 && h4 && score >= 70 ? 'FIRE' : h1 ? 'ARMED' : 'WATCH', score, c, h3 ? 'BUY_CE' : 'BUY_PE');
+      const score = (h1 ? 30 : 0) + (h2 ? 25 : 0) + (stAlign ? 20 : 0) + (h4 ? 25 : 0);
+      return mk(s, h1 && h2 && stAlign && h4 && score >= 70 ? 'FIRE' : h1 ? 'ARMED' : 'WATCH', score, c, h3 ? 'BUY_CE' : 'BUY_PE');
     }
 
     if (s.id === 'MOM_SURGE') {
-      const m1 = mom.ok && (mom.score > 65 || mom.score < 35);
-      const bullSurge = mom.score > 65;
-      const m2 = !!mp && (bullSurge ? mp.flow.v > 58 : mp.flow.v < 42);
-      const m3 = !!mp && mp.squeeze.v > 52;
+      const m1 = mom.ok && (mom.score > 62 || mom.score < 38);
+      const bullSurge = mom.score >= 50;
+      const m2 = !!mp && (bullSurge ? mp.flow.v > 56 : mp.flow.v < 44);
+      const m3 = !!mp && mp.squeeze.v > 48;
       const m4 = l1.superTrend ? (bullSurge ? l1.superTrend.direction === 'BULL' : l1.superTrend.direction === 'BEAR') : false;
       c.push(
-        { t: 'Composite extreme', ok: m1, v: mom.ok ? String(mom.score) : '—' },
+        { t: 'Composite >62 / <38', ok: m1, v: mom.ok ? String(mom.score) : '—' },
         { t: 'Delta flow aligns', ok: m2, v: mp ? String(mp.flow.v) : '—' },
-        { t: 'Squeeze > 52', ok: m3, v: mp ? String(mp.squeeze.v) : '—' },
+        { t: 'Squeeze > 48', ok: m3, v: mp ? String(mp.squeeze.v) : '—' },
         { t: 'SuperTrend aligns', ok: m4, v: l1.superTrend?.direction ?? '—' }
       );
-      const score = (m1 ? 40 : 0) + (m2 ? 25 : 0) + (m3 ? 15 : 0) + (m4 ? 20 : 0);
+      const score = (m1 ? 35 : 0) + (m2 ? 25 : 0) + (m3 ? 20 : 0) + (m4 ? 20 : 0);
       return mk(s, m1 && m2 && m4 && score >= 70 ? 'FIRE' : m1 ? 'ARMED' : 'WATCH', score, c, bullSurge ? 'BUY_CE' : 'BUY_PE');
     }
 
     // SKEW_REVERSAL
     const sk = mp ? mp.skew.raw : 0;
-    const k1 = Math.abs(sk) > 0.06;
-    const k2 = sk > 0; // High put IV fear -> contrarian CE reversal if RSI < 42
-    const k3 = l1.rsi != null && (k2 ? l1.rsi < 42 : l1.rsi > 58);
+    const k1 = Math.abs(sk) > 0.05;
+    const k2 = sk > 0;
+    const k3 = l1.rsi != null && (k2 ? l1.rsi < 44 : l1.rsi > 56);
     const k4 = !!lb && (k2 ? lb.c > lb.o : lb.c < lb.o);
     c.push(
-      { t: '|Skew| > 6%', ok: k1, v: `${(sk * 100).toFixed(1)}%` },
-      { t: 'Bias', ok: true, v: k2 ? 'put fear → CE' : 'call greed → PE' },
+      { t: '|Skew| > 5%', ok: k1, v: `${(sk * 100).toFixed(1)}%` },
+      { t: 'Extreme bias', ok: k1 && k3, v: k2 ? 'put fear → CE' : 'call greed → PE' },
       { t: 'RSI extreme', ok: k3, v: l1.rsi != null ? l1.rsi.toFixed(1) : '—' },
       { t: 'Reversal candle', ok: k4, v: lb ? (lb.c > lb.o ? 'green' : 'red') : '—' }
     );
-    const score = (k1 ? 35 : 0) + (k3 ? 30 : 0) + (k4 ? 25 : 0) + 10;
+    const score = (k1 ? 35 : 0) + (k3 ? 35 : 0) + (k4 ? 30 : 0);
     return mk(s, k1 && k3 && k4 && score >= 70 ? 'FIRE' : k1 && k3 ? 'ARMED' : 'WATCH', score, c, k2 ? 'BUY_CE' : 'BUY_PE');
   });
 }
