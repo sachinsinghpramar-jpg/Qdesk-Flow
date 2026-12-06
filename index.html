@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>GAMMA GRID PRO · Cloudflare Edge · Angel One Live Desk & Trading</title>
+  <meta name="theme-color" content="#04070E" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/space-grotesk@5.0.18/400.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/space-grotesk@5.0.18/500.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/space-grotesk@5.0.18/700.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/jetbrains-mono@5.0.20/400.css" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@fontsource/jetbrains-mono@5.0.20/700.css" />
+  <link rel="stylesheet" href="/src/client/styles.css" />
+</head>
+<body>
+  <div id="fx"><div class="a a1"></div><div class="a a2"></div><div class="a a3"></div><div class="a a4"></div><div class="g"></div><div class="n"></div></div>
+
+  <!-- Angel One Connect Modal -->
+  <div id="setup">
+    <div class="gc">
+      <div class="gl">
+        <div class="glogo">
+          <div class="logo"><span>Γ</span></div>
+          <div>
+            <div style="font-size:17px;font-weight:700">GAMMA GRID PRO · CLOUDFLARE</div>
+            <div style="font-size:10px;letter-spacing:1.5px;color:var(--ink3);text-transform:uppercase">Same-Origin Edge Proxy · Zero Fake Data</div>
+          </div>
+        </div>
+        <h2>Angel One SmartAPI · Real Live Connection</h2>
+        <p class="sub">Ab koi external Render bridge ya CORS blocker nahi hai. Yeh website direct Cloudflare Workers + Durable Object par chalti hai — SmartAPI REST, SmartStream WebSocket V2, D1 Storage, Self-Learning AI aur Live Trading sab ek hi server par.</p>
+        <div class="note ok-note">
+          <b>100% Real Data Guarantee:</b> Koi bhi synthetic/SIM ya fake quote generate nahi hota. Market closed hone par Angel One ke last real closing quotes aur real historical candles dikhenge; live trading sirf tab chalegi jab aap <b>ARM</b> karenge.
+        </div>
+        <div style="margin-top:14px" class="gf">
+          <div class="err" id="sErr"></div>
+          <div class="okb" id="sOk"></div>
+          <div class="fld"><label>API Key (X-PrivateKey)</label><input type="text" id="fApi" placeholder="SmartAPI App Key" autocomplete="off" spellcheck="false" /></div>
+          <div class="g2e" style="gap:10px">
+            <div class="fld"><label>Client Code</label><input type="text" id="fClient" placeholder="e.g. S59676213" autocomplete="off" spellcheck="false" /></div>
+            <div class="fld"><label>PIN / MPIN</label><input type="password" id="fPin" placeholder="4-digit MPIN" autocomplete="off" /></div>
+          </div>
+          <div class="fld"><label>TOTP Secret (Base32 — Auto 6-digit Code)</label><input type="text" id="fSecret" placeholder="JBSWY3DPEHPK3PXP" autocomplete="off" spellcheck="false" /></div>
+          <div class="fld">
+            <label>TOTP Code (6 digit)</label>
+            <div class="trow"><input type="text" id="fTotp" inputmode="numeric" maxlength="6" placeholder="Auto from secret" style="flex:1" /><span class="tbadge mono" id="tTimer">—</span></div>
+          </div>
+          <div class="sw"><span>Browser me credentials yaad rakhein (optional)</span><div class="tg on" id="tRem"></div></div>
+          <div class="gact">
+            <button class="btn pri" id="sConnect">⚡ Live Connect (Angel One)</button>
+            <button class="btn sm" id="sCloseModal">Desk Kholein</button>
+            <button class="btn sm dg" id="sForget">🗑 Clear</button>
+          </div>
+        </div>
+      </div>
+      <div class="gr">
+        <div style="font-size:10px;letter-spacing:1.4px;color:var(--ink3);text-transform:uppercase;margin-bottom:8px">Cloudflare System Diagnostics</div>
+        <div id="probeList" class="card" style="padding:11px;margin-bottom:12px"></div>
+        <div class="connstep done"><b>1</b><div class="csb"><h4>Same-Origin API &amp; CORS Fixed</h4><p>All REST calls go directly to <code>/api/*</code> on Cloudflare Workers, avoiding browser CORS and external proxy cold starts.</p></div></div>
+        <div class="connstep done"><b>2</b><div class="csb"><h4>SmartStream WebSocket V2 Proxy</h4><p>Durable Object connects to Angel One WebSocket with mandatory HTTP headers (<code>Authorization</code>, <code>x-api-key</code>, <code>x-client-code</code>, <code>x-feed-token</code>) and streams ticks to browser.</p></div></div>
+        <div class="connstep done"><b>3</b><div class="csb"><h4>Live Trade Guardrails &amp; Daily AI</h4><p>Default DISARMED. Strictly capped at 10 BUY CE/PE trades per day (NIFTY priority), with RMS margin, tick rounding, SL/Trailing SL &amp; daily D1 AI learning.</p></div></div>
+        <div style="margin-top:12px">
+          <div style="font-size:10px;letter-spacing:1.4px;color:var(--ink3);text-transform:uppercase;margin-bottom:6px">Connection Log</div>
+          <div class="logbox mono" id="cLog"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <header class="top">
+    <div class="tin">
+      <div class="brand">
+        <div class="logo"><span>Γ</span></div>
+        <div><h1>GAMMA GRID PRO</h1><small>Cloudflare Edge · NIFTY First · Real APIs</small></div>
+      </div>
+      <nav class="tabs" id="tabs">
+        <button data-v="trade" class="on">⚡ Live Trade</button>
+        <button data-v="desk">Desk</button>
+        <button data-v="mom">Momentum</button>
+        <button data-v="expo">Exposure</button>
+        <button data-v="surface">Surface</button>
+        <button data-v="strat">Strategies</button>
+        <button data-v="chain">Chain</button>
+        <button data-v="screen">Screener</button>
+        <button data-v="hist">History</button>
+        <button data-v="bt">Backtest</button>
+        <button data-v="learn">AI Learning</button>
+        <button data-v="ai">AI Copilot</button>
+        <button data-v="alerts">Alerts</button>
+        <button data-v="mcp">MCP</button>
+        <button data-v="ops">Ops &amp; Health</button>
+      </nav>
+      <div class="sp"></div>
+      <span class="pill" id="armPill"><i class="dot o" id="armDot"></i><span id="armTxt">DISARMED</span></span>
+      <span class="pill" id="feedPill"><i class="dot o" id="feedDot"></i><span id="feedTxt">OFFLINE</span></span>
+      <span class="pill mono hs" id="clock">--:--:-- IST</span>
+      <button class="btn sm" id="soundBtn" title="Sound toggle">🔇</button>
+      <button class="btn sm pri" id="setupBtn">⚙ Angel Connect</button>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <main>
+      <!-- TAB 1: LIVE TRADING EXECUTION DESK -->
+      <section class="view on" id="v-trade">
+        <div class="card">
+          <div class="ch">
+            <h2>Live Market Trading Control · NIFTY First Focus</h2>
+            <span class="tag rq" id="tradeStatusTag">DISARMED (SAFE)</span>
+            <div class="sp"></div>
+            <button class="btn ok sm" id="btnArmLive">🔓 ARM LIVE TRADING</button>
+            <button class="btn dg sm" id="btnKillSwitch">🛑 KILL SWITCH (DISARM + EXIT)</button>
+          </div>
+          <div class="cb">
+            <div class="note warn-note" style="margin-bottom:12px" id="tradeControlNote">
+              <b>Safety Lock Active:</b> Live order placement sirf tab chalega jab aap upar <b>ARM LIVE TRADING</b> enable karenge. Daily limit strictly <b>10 trades/day</b> par locked hai (server-side Durable Object + D1 enforced). Entry sirf <b>BUY CE</b> ya <b>BUY PE</b> (NIFTY first focus, optional BANKNIFTY fallback).
+            </div>
+            <div class="sg" id="tradeStats"></div>
+            <div class="g3" style="margin-top:14px">
+              <div class="fld">
+                <label>Focus Priority</label>
+                <select id="trFocusMode">
+                  <option value="NIFTY_FIRST">NIFTY First → BANKNIFTY Fallback</option>
+                  <option value="NIFTY_ONLY">NIFTY Only (Strict Focus)</option>
+                  <option value="BANKNIFTY_ONLY">BANKNIFTY Only</option>
+                </select>
+              </div>
+              <div class="fld">
+                <label>Max Trades / Day (Hard Max 10)</label>
+                <select id="trMaxTrades">
+                  <option value="10">10 Trades / Day (Max)</option>
+                  <option value="8">8 Trades / Day</option>
+                  <option value="6">6 Trades / Day</option>
+                  <option value="4">4 Trades / Day</option>
+                </select>
+              </div>
+              <div class="fld">
+                <label>Product / Order Type</label>
+                <div class="g2e" style="gap:6px">
+                  <select id="trProduct"><option value="INTRADAY">INTRADAY (MIS)</option><option value="CARRYFORWARD">NRML</option></select>
+                  <select id="trOrderType"><option value="LIMIT">LIMIT (Ask+0.5%)</option><option value="MARKET">MARKET</option></select>
+                </div>
+              </div>
+              <div class="fld"><label>Risk / Trade (₹) <b id="lTrRisk">₹1,500</b></label><input type="range" id="trRisk" min="500" max="15000" step="250" value="1500" /></div>
+              <div class="fld"><label>Max Lots / Trade <b id="lTrLots">2</b></label><input type="range" id="trLots" min="1" max="10" step="1" value="2" /></div>
+              <div class="fld"><label>Daily Max Loss Limit (₹) <b id="lTrMaxLoss">₹4,500</b></label><input type="range" id="trMaxLoss" min="1000" max="30000" step="500" value="4500" /></div>
+            </div>
+            <div class="sw" style="margin-top:6px">
+              <span><b>Auto-Execute Armed Signals</b> (OFF = sirf manual 1-click Buy CE/PE chalega; ON = armed hone par NIFTY-first auto entry)</span>
+              <div class="tg" id="tAutoExecute"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="g2e" style="margin-top:16px">
+          <div class="card">
+            <div class="ch"><h2>NIFTY · Primary Option Buy Setup</h2><span class="tag ob">PRIORITY #1</span><div class="sp"></div><span class="pill mono" id="trNiftyGate">—</span></div>
+            <div class="cb" id="trNiftyBox"></div>
+          </div>
+          <div class="card">
+            <div class="ch"><h2>BANKNIFTY · Secondary Setup</h2><span class="tag de">PRIORITY #2</span><div class="sp"></div><span class="pill mono" id="trBnfGate">—</span></div>
+            <div class="cb" id="trBnfBox"></div>
+          </div>
+        </div>
+
+        <div class="g2" style="margin-top:16px">
+          <div class="card">
+            <div class="ch"><h2>Active Monitored Positions (Auto SL / T1 Trail / T2 / 15:15 Exit)</h2><span class="pill mono" id="trActiveCount">0</span></div>
+            <div class="cb" id="trActiveBox"></div>
+          </div>
+          <div class="card">
+            <div class="ch"><h2>Angel One RMS &amp; Live Margin</h2><div class="sp"></div><button class="btn sm" id="btnRefreshPort">⟳ Refresh Broker</button></div>
+            <div class="cb" id="trRmsBox"></div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:16px">
+          <div class="ch"><h2>Today's Broker Orders &amp; Executed Positions (Angel One Live API)</h2><div class="sp"></div><span class="pill mono" id="trBookCount">0 orders</span></div>
+          <div class="scroll" style="max-height:360px">
+            <table id="trOrderTable">
+              <thead><tr><th>Time</th><th>Symbol</th><th>Side</th><th>Qty</th><th>Req/Avg ₹</th><th>SL / T2</th><th>Broker Status</th><th>State</th><th>P&amp;L</th><th></th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: DESK OVERVIEW -->
+      <section class="view" id="v-desk">
+        <div class="card">
+          <div class="ch">
+            <h2>Master Trade Plan</h2>
+            <span class="tag de" id="planTag">Awaiting data</span>
+            <div class="sp"></div>
+            <div class="seg" id="planSym"></div>
+            <button class="btn sm" id="reEval">⟳ Re-evaluate</button>
+            <button class="btn sm pri" id="aiAudit">◈ AI Audit</button>
+          </div>
+          <div class="cb" id="planBox"></div>
+        </div>
+
+        <div class="regimes" id="regimes" style="margin-top:16px"></div>
+
+        <div class="g2" style="margin-top:16px">
+          <div class="card">
+            <div class="ch"><h2>Net GEX Profile</h2><span class="tag mo">₹ Cr per 1% move</span><div class="sp"></div><div class="seg" id="gxSym"></div></div>
+            <div class="cbox"><canvas id="cvGex"></canvas></div>
+            <div class="leg">
+              <span><i style="background:#19E68C"></i>+GEX damping</span><span><i style="background:#FF4757"></i>−GEX amplifying</span>
+              <span><i style="background:#4FE8FF"></i>Cumulative</span><span><i style="background:#FF2E88"></i>Zero-γ flip</span>
+              <span><i style="background:#FFB020"></i>ATM</span>
+            </div>
+          </div>
+          <div class="card">
+            <div class="ch"><h2>Signal Tape &amp; Live Signals</h2><span class="tag ob">real-time</span><div class="sp"></div><span class="pill mono" id="sigCount">0</span></div>
+            <div class="cb" id="liveSig"></div>
+          </div>
+        </div>
+
+        <div class="g2" style="margin-top:16px">
+          <div class="card">
+            <div class="ch"><h2>Futures Structure · 5m (VWAP / EMA20 / EMA50)</h2><span class="tag de">real candles</span><div class="sp"></div><div class="seg" id="pcSym"></div></div>
+            <div class="cbox" style="height:250px"><canvas id="cvPrice"></canvas></div>
+            <div class="leg">
+              <span><i style="background:#19E68C"></i>Up</span><span><i style="background:#FF4757"></i>Down</span>
+              <span><i style="background:#FFB020"></i>VWAP</span><span><i style="background:#3B9EFF"></i>EMA20</span>
+              <span><i style="background:#C084FC"></i>EMA50</span><span><i style="background:#FF2E88"></i>γ flip</span>
+            </div>
+          </div>
+          <div class="card">
+            <div class="ch"><h2>Gate &amp; Why No Trade</h2><span class="tag rq" id="whyTag">—</span></div>
+            <div class="cb" id="whyBox"></div>
+          </div>
+        </div>
+
+        <div class="g2e" style="margin-top:16px">
+          <div class="card">
+            <div class="ch"><h2>Constituent Breadth</h2><span class="tag ob">observed</span><div class="sp"></div><span class="pill" id="brPill">—</span></div>
+            <div class="cb"><div class="breadth" id="breadth"></div></div>
+          </div>
+          <div class="card">
+            <div class="ch"><h2>Valuation Clock &amp; Coverage</h2><span class="tag de" id="vcTag">—</span></div>
+            <div class="cb" id="vcBox"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: MOMENTUM -->
+      <section class="view" id="v-mom">
+        <div class="card">
+          <div class="ch"><h2>Composite Momentum · 6-Indicator Engine</h2><span class="tag ai" id="momTag">idle</span><div class="sp"></div><div class="seg" id="momSym"></div><button class="btn sm" id="momRecalc">⟳ Recalculate</button></div>
+          <div class="cb">
+            <div class="sg" id="momStats"></div>
+            <div class="note" style="margin-top:12px"><b>Formula:</b> Weighted composite of GEX/DEX flow, Delta Volume Flow, 4-Component Gamma Squeeze, Vanna IV trend, and ATM Put-Call IV Skew. &gt;60 Bullish · 40–60 Neutral · &lt;40 Bearish.</div>
+            <div class="g3" style="margin-top:14px" id="momGrid"></div>
+          </div>
+        </div>
+        <div class="g2" style="margin-top:16px">
+          <div class="card">
+            <div class="ch"><h2>Momentum History</h2><span class="tag de">rolling</span></div>
+            <div class="cbox" style="height:250px"><canvas id="cvMom"></canvas></div>
+            <div class="leg"><span><i style="background:#00F5D0"></i>Composite</span><span><i style="background:#3B9EFF"></i>GEX</span><span><i style="background:#CCFF33"></i>Flow</span><span><i style="background:#FF2E88"></i>Squeeze</span></div>
+          </div>
+          <div class="card"><div class="ch"><h2>Gamma Squeeze Detector</h2><span class="tag mo">4-component</span></div><div class="cb" id="squeezeBox"></div></div>
+        </div>
+        <div class="card" style="margin-top:16px">
+          <div class="ch"><h2>IV Skew Ladder</h2><span class="tag de">put fear / call greed</span><div class="sp"></div><span class="pill mono" id="skewPill">—</span></div>
+          <div class="scroll" style="max-height:340px">
+            <table id="skewTable"><thead><tr><th>Strike</th><th>Call IV %</th><th>Put IV %</th><th>Skew %</th><th>IV Diff</th><th>Read</th></tr></thead><tbody></tbody></table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: EXPOSURE -->
+      <section class="view" id="v-expo">
+        <div class="card">
+          <div class="ch"><h2>Exposure Stack (Unit-Corrected GEX / DEX / VEX / CHEX)</h2><span class="tag mo">Black-76 Parity</span><div class="sp"></div><div class="seg" id="exSym"></div><div class="seg" id="exMetric"></div><button class="btn sm" id="exRecalc">⟳ Recalculate</button></div>
+          <div class="cb">
+            <div class="sg" id="exStats"></div>
+            <div class="note" style="margin-top:12px"><b>Corrected NSE Units:</b> Angel One <code>opnInterest</code> already units/quantity me aata hai (lot se dubara multiply nahi hota). Weekly expiries ke liye Put-Call Parity synthetic forward <code>F = K + e^(rT)(C - P)</code> use hota hai, aur Zero-Gamma Flip spot-shock curve par solve hota hai.</div>
+          </div>
+        </div>
+        <div class="g2" style="margin-top:16px">
+          <div class="card">
+            <div class="ch"><h2 id="exChartTitle">Strike-wise Exposure</h2><span class="tag de">live chain</span></div>
+            <div class="cbox"><canvas id="cvExpo"></canvas></div>
+            <div class="leg"><span><i style="background:#19E68C"></i>Positive</span><span><i style="background:#FF4757"></i>Negative</span><span><i style="background:#4FE8FF"></i>Cumulative</span></div>
+          </div>
+          <div class="card">
+            <div class="ch"><h2>Scenario Curve · Spot Shock</h2><span class="tag de">greeks re-solved</span></div>
+            <div class="cbox"><canvas id="cvScen"></canvas></div>
+            <div class="leg"><span><i style="background:#FF8A3D"></i>Net</span><span><i style="background:#19E68C"></i>Call side</span><span><i style="background:#3B9EFF"></i>Put side</span><span><i style="background:#6E88A6"></i>Spot</span></div>
+          </div>
+        </div>
+        <div class="card" style="margin-top:16px">
+          <div class="ch"><h2>Strike Ladder</h2><div class="sp"></div><span class="pill mono" id="exPcr">PCR —</span></div>
+          <div class="scroll" style="max-height:460px">
+            <table id="exTable"><thead><tr><th>Strike</th><th>Score</th><th>GEX Cr</th><th>DEX Cr</th><th>VEX Cr</th><th>CHEX Cr</th><th>Γ Call</th><th>Γ Put</th><th>IV C/P</th><th>Flow</th><th>Role</th></tr></thead><tbody></tbody></table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: MULTI-EXPIRY SURFACE -->
+      <section class="view" id="v-surface">
+        <div class="card">
+          <div class="ch"><h2>GEX by Expiration (Multi-Expiry)</h2><span class="tag de">live multi-expiry</span><div class="sp"></div><div class="seg" id="sfSym"></div><button class="btn sm pri" id="sfBuild">⟳ Fetch &amp; Build Surface</button></div>
+          <div class="cb"><div class="sg" id="sfStats"></div></div>
+        </div>
+        <div class="g2e" style="margin-top:16px">
+          <div class="card"><div class="ch"><h2>GEX by Expiry</h2><span class="tag de">aggregated</span></div><div class="cbox" style="height:260px"><canvas id="cvExp"></canvas></div><div class="leg"><span><i style="background:#19E68C"></i>Positive</span><span><i style="background:#FF4757"></i>Negative</span></div></div>
+          <div class="card"><div class="ch"><h2>Gamma Surface Heatmap</h2><span class="tag mo">strike × expiry</span></div><div class="cb"><div id="hmBox"></div><div class="mini">Hover cell → exact Strike / Expiry Net GEX.</div></div></div>
+        </div>
+        <div class="card" style="margin-top:16px">
+          <div class="ch"><h2>Expiry Breakdown</h2><div class="sp"></div><span class="pill mono" id="sfTot">—</span></div>
+          <div class="scroll" style="max-height:300px">
+            <table id="sfTable"><thead><tr><th>Expiry</th><th>DTE</th><th>Contracts</th><th>Call GEX</th><th>Put GEX</th><th>Net GEX</th><th>OI C/P</th><th>PCR</th><th>Regime</th></tr></thead><tbody></tbody></table>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 6: 10 PLAYBOOK STRATEGIES -->
+      <section class="view" id="v-strat">
+        <div class="card">
+          <div class="ch"><h2>Strategy Engine · 10 Indian F&amp;O Playbooks</h2><span class="tag ai" id="stratTag">idle</span><div class="sp"></div><div class="seg" id="stSym"></div><button class="btn sm" id="stRun">⟳ Evaluate All</button></div>
+          <div class="cb"><div class="sg" id="stStats"></div><div class="stratgrid" style="margin-top:14px" id="stratGrid"></div></div>
+        </div>
+        <div class="card" style="margin-top:16px">
+          <div class="ch"><h2>Firing BUY CE / BUY PE Setups</h2><div class="sp"></div><span class="pill mono" id="fireN">0</span></div>
+          <div class="cb" id="fireList"></div>
+        </div>
+      </section>
+
+      <!-- TAB 7: OPTION CHAIN -->
+      <section class="view" id="v-chain">
+        <div class="card">
+          <div class="ch"><h2>Option Chain</h2><div class="seg" id="chSym"></div><span class="pill mono" id="expPill">EXP —</span><span class="tag rq" id="chTag">DATA REQUIRED</span><div class="sp"></div><span class="pill mono" id="chAge">age —</span></div>
+          <div class="cb" style="padding-bottom:0">
+            <div class="filters">
+              <input type="search" id="chSearch" placeholder="Strike search…" />
+              <div class="chips" id="chChips">
+                <span class="chip on" data-f="all">All</span><span class="chip" data-f="near">ATM±5</span>
+                <span class="chip" data-f="walls">Walls</span><span class="chip" data-f="doi">ΔOI</span><span class="chip" data-f="unusual">Unusual</span>
+              </div>
+              <span class="pill mono">OI: absolute units (Angel One)</span>
+            </div>
+          </div>
+          <div class="scroll" style="max-height:540px">
+            <table id="chTable">
+              <thead><tr><th>Strike</th><th>CE LTP</th><th>chg%</th><th>CE OI</th><th>CE ΔOI</th><th>CE Vol</th><th>CE IV</th><th>PE LTP</th><th>chg%</th><th>PE OI</th><th>PE ΔOI</th><th>PE Vol</th><th>PE IV</th><th>Straddle</th><th>Build-up</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="g2e" style="margin-top:16px">
+          <div class="card"><div class="ch"><h2>OI Walls · ΔOI Pressure</h2><span class="tag de">real OI</span></div><div class="cbox" style="height:250px"><canvas id="cvOI"></canvas></div><div class="leg"><span><i style="background:#FF4757"></i>CE OI</span><span><i style="background:#19E68C"></i>PE OI</span><span><i style="background:#FFB020"></i>ATM</span><span><i style="background:#4FE8FF"></i>ΔOI</span></div></div>
+          <div class="card"><div class="ch"><h2>ATM Straddle · Premium VWAP</h2><span class="tag de">derived</span><div class="sp"></div><span class="pill mono" id="strPill">—</span></div><div class="cbox" style="height:250px"><canvas id="cvStr"></canvas></div><div class="leg"><span><i style="background:#00F5D0"></i>CE+PE</span><span><i style="background:#FFB020"></i>VWAP</span><span><i style="background:#FF2E88"></i>±1.2%</span></div></div>
+        </div>
+        <div class="g2e" style="margin-top:16px">
+          <div class="card"><div class="ch"><h2>Expected Range Projection</h2><span class="tag de">straddle</span></div><div class="cb" id="rangeBox"></div></div>
+          <div class="card"><div class="ch"><h2>OI Change Extract</h2><span class="tag ob">observed</span></div><div class="cb" id="oiChgBox"></div></div>
+        </div>
+      </section>
+
+      <!-- TAB 8: SCREENER -->
+      <section class="view" id="v-screen">
+        <div class="card">
+          <div class="ch"><h2>Options Screener</h2><span class="tag de">live snapshot</span><div class="sp"></div><div class="seg" id="scSym"></div><button class="btn sm" id="scRun">⟳ Screen</button></div>
+          <div class="cb">
+            <div class="g3">
+              <div class="fld"><label>Min |GEX| Cr <b id="lScGex">0.0</b></label><input type="range" id="scGex" min="0" max="20" step="0.5" value="0" /></div>
+              <div class="fld"><label>Min Volume <b id="lScVol">0</b></label><input type="range" id="scVol" min="0" max="500000" step="10000" value="0" /></div>
+              <div class="fld"><label>Min |ΔOI| <b id="lScDoi">0</b></label><input type="range" id="scDoi" min="0" max="200000" step="5000" value="0" /></div>
+              <div class="fld"><label>IV Max % <b id="lScIv">80</b></label><input type="range" id="scIv" min="5" max="150" step="5" value="80" /></div>
+              <div class="fld"><label>Side</label><select id="scSide"><option value="all">Both</option><option value="CE">Calls</option><option value="PE">Puts</option></select></div>
+              <div class="fld"><label>Sort</label><select id="scSort"><option value="gex">|GEX|</option><option value="vol">Volume</option><option value="doi">|ΔOI|</option><option value="iv">IV</option><option value="score">Score</option></select></div>
+            </div>
+            <div class="sg" style="margin-top:6px" id="scStats"></div>
+          </div>
+          <div class="scroll" style="max-height:480px">
+            <table id="scTable"><thead><tr><th>Contract</th><th>Side</th><th>Strike</th><th>LTP</th><th>IV%</th><th>Δ</th><th>Γ</th><th>Vega</th><th>Θ/d</th><th>OI</th><th>ΔOI</th><th>Vol</th><th>GEX Cr</th></tr></thead><tbody></tbody></table>
+          </div>
+        </div>
+        <div class="g2e" style="margin-top:16px">
+          <div class="card"><div class="ch"><h2>Unusual Volume Activity</h2><span class="tag st" id="uaTag">—</span></div><div class="scroll" style="max-height:300px"><table id="uaTable"><thead><tr><th>Contract</th><th>Vol</th><th>Avg</th><th>Ratio</th><th>ΔOI</th><th>Read</th></tr></thead><tbody></tbody></table></div></div>
+          <div class="card"><div class="ch"><h2>Strike OI Delta</h2><span class="tag de">session baseline</span></div><div class="scroll" style="max-height:300px"><table id="odTable"><thead><tr><th>Strike</th><th>CE ΔOI</th><th>PE ΔOI</th><th>Net</th><th>Pressure</th></tr></thead><tbody></tbody></table></div></div>
+        </div>
+      </section>
+
+      <!-- TAB 9: D1 SNAPSHOT HISTORY -->
+      <section class="view" id="v-hist">
+        <div class="card">
+          <div class="ch">
+            <h2>Cloudflare D1 Snapshot Store</h2>
+            <span class="tag ob" id="hsTag">0 snapshots</span>
+            <div class="sp"></div>
+            <button class="btn sm pri" id="hsNow">💾 Capture Now</button>
+            <button class="btn sm" id="hsRefresh">⟳ Reload D1</button>
+            <button class="btn sm" id="hsExport">⤓ Export</button>
+          </div>
+          <div class="cb">
+            <div class="sg" id="hsStats"></div>
+            <div class="fld" style="margin-top:12px"><label>Inspect Snapshot <b id="lHsCur">—</b></label><input type="range" id="hsCur" min="0" max="0" step="1" value="0" /></div>
+          </div>
+        </div>
+        <div class="g2e" style="margin-top:16px">
+          <div class="card"><div class="ch"><h2>Stored Net GEX Timeline</h2><span class="tag de">D1 persistent</span></div><div class="cbox" style="height:240px"><canvas id="cvHist"></canvas></div><div class="leg"><span><i style="background:#00F5D0"></i>NIFTY</span><span><i style="background:#C084FC"></i>BANKNIFTY</span></div></div>
+          <div class="card"><div class="ch"><h2>Contract Greek Decomposition</h2><span class="tag mo">attribution</span></div><div class="cb"><div class="fld"><label>Strike / Side</label><select id="cdSel"></select></div><div class="cbox" style="height:180px"><canvas id="cvDecomp"></canvas></div><div class="leg"><span><i style="background:#3B9EFF"></i>Delta</span><span><i style="background:#00F5D0"></i>Gamma×1000</span><span><i style="background:#FFB020"></i>Vega</span><span><i style="background:#FF2E88"></i>Theta</span></div></div></div>
+        </div>
+        <div class="card" style="margin-top:16px">
+          <div class="ch"><h2>Snapshot Ledger</h2><div class="sp"></div><span class="pill mono" id="hsN">0</span></div>
+          <div class="scroll" style="max-height:320px"><table id="hsTable"><thead><tr><th>Time</th><th>Symbol</th><th>Spot</th><th>Contracts</th><th>Coverage</th><th>Net GEX</th><th>Flip</th><th>Regime</th><th></th></tr></thead><tbody></tbody></table></div>
+        </div>
+      </section>
+
+      <!-- TAB 10: REAL HISTORICAL BACKTEST -->
+      <section class="view" id="v-bt">
+        <div class="card">
+          <div class="ch">
+            <h2>Historical Walk-Forward Replay (Real Angel One Data Only)</h2>
+            <span class="tag de">no synthetic data</span>
+            <div class="sp"></div>
+            <input type="date" id="hDate" style="width:auto" />
+            <div class="seg" id="hSym"></div>
+            <button class="btn sm pri" id="hLoad">⤓ Load Real Day</button>
+            <button class="btn sm" id="hPlay">▶ Replay</button>
+            <button class="btn sm" id="hStop">⏹ Reset</button>
+          </div>
+          <div class="cb">
+            <div class="sg" id="hStats"></div>
+            <div class="note" style="margin-top:12px">Seedha Angel One <code>getCandleData</code> API se kisi bhi past trading date ke real 5-min bars fetch karke bar-by-bar strategy replay chalayein. Koi synthetic/fake candles nahi.</div>
+            <div class="fld" style="margin-top:12px"><label>Speed <b id="lHSpeed">8 bars/s</b></label><input type="range" id="hSpeed" min="1" max="30" step="1" value="8" /></div>
+            <div class="fld"><label>Cursor <b id="lHCur">0 / 0</b></label><input type="range" id="hCur" min="0" max="0" step="1" value="0" /></div>
+            <div class="g2e">
+              <div class="fld"><label>Round-trip Cost ₹ <b id="lCost">₹60</b></label><input type="range" id="cCost" min="0" max="400" step="5" value="60" /></div>
+              <div class="fld"><label>Slippage pts <b id="lSlip">1.0</b></label><input type="range" id="cSlip" min="0" max="10" step="0.5" value="1" /></div>
+            </div>
+          </div>
+        </div>
+        <div class="card" style="margin-top:16px">
+          <div class="ch"><h2>Historical Price Action</h2><span class="tag rq" id="hTag">no day loaded</span></div>
+          <div class="cbox"><canvas id="cvHistPrice"></canvas></div>
+          <div class="leg"><span><i style="background:#19E68C"></i>Up</span><span><i style="background:#FF4757"></i>Down</span><span><i style="background:#FFB020"></i>VWAP</span><span><i style="background:#4FE8FF"></i>Cursor</span></div>
+        </div>
+        <div class="g2e" style="margin-top:16px">
+          <div class="card"><div class="ch"><h2>Equity Curve</h2><span class="tag de">cost-adjusted</span></div><div class="cbox" style="height:230px"><canvas id="cvEquity"></canvas></div><div class="leg"><span><i style="background:#00F5D0"></i>Cumulative R</span><span><i style="background:#FF4757"></i>Drawdown</span></div></div>
+          <div class="card"><div class="ch"><h2>Replay Trades</h2><div class="sp"></div><span class="pill mono" id="hSigN">0</span></div><div class="scroll" style="max-height:230px"><table id="hTable"><thead><tr><th>Time</th><th>Strategy</th><th>Side</th><th>Entry</th><th>SL</th><th>Exit</th><th>R</th><th>State</th></tr></thead><tbody></tbody></table></div></div>
+        </div>
+      </section>
+
+      <!-- TAB 11: SELF-LEARNING AI ENGINE -->
+      <section class="view" id="v-learn">
+        <div class="card">
+          <div class="ch">
+            <h2>Self-Learning AI · Daily Live Market Trainer (D1 Persistent)</h2>
+            <span class="tag ai" id="learnTag">idle</span>
+            <div class="sp"></div>
+            <button class="btn sm pri" id="learnNow">⟳ Evaluate &amp; Train Now</button>
+            <button class="btn sm" id="learnRefresh">↻ Refresh D1</button>
+          </div>
+          <div class="cb">
+            <div class="sg" id="learnStats"></div>
+            <div class="note" style="margin-top:12px"><b>Daily Live Learning Loop:</b> Market open hone par har 5 minute me NIFTY/BANKNIFTY ke 16 live features D1 me record hote hain. 15 minute baad real price move ke against return calculate karke online L2 logistic weights update hote hain + closed live trades directly reward feedback dete hain. Purged &amp; Embargoed Walk-Forward CV fail hone par AI sizing boost automatically gated rehta hai.</div>
+          </div>
+        </div>
+        <div class="g2e" style="margin-top:16px">
+          <div class="card"><div class="ch"><h2>16 Learned Feature Weights</h2><span class="tag mo">online gradient</span></div><div class="cb"><div class="wgrid" id="wGrid"></div></div></div>
+          <div class="card"><div class="ch"><h2>Skill Curve</h2><span class="tag de">expectancy &amp; WR</span></div><div class="cbox" style="height:236px"><canvas id="cvSkill"></canvas></div><div class="leg"><span><i style="background:#00F5D0"></i>Expectancy R</span><span><i style="background:#FFB020"></i>Win Rate</span></div></div>
+        </div>
+        <div class="g2e" style="margin-top:16px">
+          <div class="card">
+            <div class="ch"><h2>Purged Walk-Forward CV</h2><div class="sp"></div><span class="pill mono" id="cvPill">not run</span></div>
+            <div class="scroll" style="max-height:280px"><table id="cvTable"><thead><tr><th>Fold</th><th>Train</th><th>Purge</th><th>Embargo</th><th>Test</th><th>Exp R</th><th>Win %</th><th>DD %</th><th>Verdict</th></tr></thead><tbody></tbody></table></div>
+          </div>
+          <div class="card">
+            <div class="ch"><h2>Recent Live Market Observations (15m Horizon)</h2><div class="sp"></div><span class="pill mono" id="obsN">0</span></div>
+            <div class="scroll" style="max-height:280px"><table id="obsTable"><thead><tr><th>Date</th><th>Sym</th><th>Side</th><th>Spot → After</th><th>Mom</th><th>Ret R</th><th>State</th></tr></thead><tbody></tbody></table></div>
+          </div>
+        </div>
+        <div class="card" style="margin-top:16px">
+          <div class="ch"><h2>Daily Distilled AI Lessons</h2><div class="sp"></div><span class="pill mono" id="lessonN">0</span></div>
+          <div class="cb" id="lessonList" style="display:flex;flex-direction:column;gap:8px"></div>
+        </div>
+      </section>
+
+      <!-- TAB 12: AI COPILOT -->
+      <section class="view" id="v-ai">
+        <div class="g2">
+          <div class="card">
+            <div class="ch"><h2>Quant Analyst Copilot</h2><span class="tag ai">server-backed</span><div class="sp"></div><button class="btn sm dg" id="aiClear">🗑 Clear</button></div>
+            <div class="cb">
+              <div class="chat" id="chat"></div>
+              <div class="qbar"><input type="text" id="aiInput" placeholder="Pucho: NIFTY outlook? GEX flip? live trading status? AI skill?" /><button class="btn pri" id="aiSend">Send ↵</button></div>
+              <div class="chips" style="margin-top:10px" id="aiQuick"></div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="ch"><h2>Live Context Snapshot</h2><span class="tag ob">real-time JSON</span></div>
+            <div class="cb"><div class="logbox mono" id="ctxBox" style="height:420px"></div></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 13: ALERTS -->
+      <section class="view" id="v-alerts">
+        <div class="g2">
+          <div class="card">
+            <div class="ch"><h2>Notification Channels</h2><span class="tag ai" id="alertTag">not configured</span></div>
+            <div class="cb">
+              <div class="fld"><label>Telegram Bot Token</label><input type="password" id="tgToken" placeholder="123456:ABC-DEF..." autocomplete="off" /></div>
+              <div class="fld"><label>Telegram Chat ID</label><input type="text" id="tgChat" placeholder="-1001234567890" autocomplete="off" /></div>
+              <div class="fld"><label>WhatsApp Number</label><input type="text" id="waNum" placeholder="919876543210" autocomplete="off" /></div>
+              <div class="sw"><span>Telegram Auto-Send</span><div class="tg" id="tTgAuto"></div></div>
+              <div class="sw"><span>Mobile / Browser Push</span><div class="tg" id="tPush"></div></div>
+              <div class="sw"><span>Sound Alerts</span><div class="tg" id="tSnd2"></div></div>
+              <div class="gact">
+                <button class="btn tg" id="tgTest">✈ Test Telegram</button>
+                <button class="btn wa" id="waTest">✆ Test WhatsApp</button>
+                <button class="btn" id="pushTest">📱 Test Push</button>
+                <button class="btn sm" id="alertSave">💾 Save</button>
+              </div>
+            </div>
+          </div>
+          <div class="card">
+            <div class="ch"><h2>Alert Rules</h2><span class="tag de">11 triggers</span></div>
+            <div class="cb">
+              <div class="sw"><span>Live Trade Entry / Exit</span><div class="tg on" id="rEntry"></div></div>
+              <div class="sw"><span>SL / Target Hit</span><div class="tg on" id="rExit"></div></div>
+              <div class="sw"><span>Zero-Gamma Flip Cross</span><div class="tg on" id="rFlip"></div></div>
+              <div class="sw"><span>OI Wall Breach</span><div class="tg on" id="rWall"></div></div>
+              <div class="sw"><span>Regime Change</span><div class="tg on" id="rRegime"></div></div>
+              <div class="sw"><span>Playbook Fires</span><div class="tg on" id="rStrat"></div></div>
+              <div class="sw"><span>Momentum 60/40 Cross</span><div class="tg on" id="rMom"></div></div>
+              <div class="sw"><span>Gamma Squeeze &gt; 70</span><div class="tg on" id="rSqueeze"></div></div>
+              <div class="fld" style="margin-top:12px"><label>Cooldown <b id="lCooldown">60s</b></label><input type="range" id="cCooldown" min="10" max="600" step="10" value="60" /></div>
+            </div>
+          </div>
+        </div>
+        <div class="card" style="margin-top:16px">
+          <div class="ch"><h2>Dispatch Log</h2><div class="sp"></div><span class="pill mono" id="alertN">0</span><button class="btn sm dg" id="alertClear">🗑 Clear</button></div>
+          <div class="scroll" style="max-height:340px"><table id="alertTable"><thead><tr><th>Time</th><th>Rule</th><th>Message</th><th>Telegram</th><th>Push</th></tr></thead><tbody></tbody></table></div>
+        </div>
+      </section>
+
+      <!-- TAB 14: MCP SERVER -->
+      <section class="view" id="v-mcp">
+        <div class="card">
+          <div class="ch"><h2>Cloudflare MCP Server · 10 Read-Only Quant Tools</h2><span class="tag ai">live edge API</span><div class="sp"></div><button class="btn sm pri" id="mcpRun">▶ Run Tool</button></div>
+          <div class="cb">
+            <div class="g3" id="mcpTools"></div>
+            <div class="g2e" style="margin-top:14px">
+              <div class="fld"><label>Tool</label><select id="mcpSel"></select></div>
+              <div class="fld"><label>Arguments (JSON)</label><input type="text" id="mcpArgs" value='{"symbol":"NIFTY"}' spellcheck="false" /></div>
+            </div>
+            <div style="font-size:10px;letter-spacing:1.2px;color:var(--ink3);margin:10px 0 6px">RESULT (<code>POST /api/mcp/call</code>)</div>
+            <div class="logbox mono" id="mcpOut" style="height:280px">Select tool and click Run…</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 15: OPS & HEALTH -->
+      <section class="view" id="v-ops">
+        <div class="card">
+          <div class="ch">
+            <h2>Cloudflare Worker + Angel One Operations</h2>
+            <span class="tag ob">edge live</span>
+            <div class="sp"></div>
+            <button class="btn sm" id="opCheckHealth">🩺 Health Check</button>
+            <button class="btn sm" id="opMaster">⟳ Reload ScripMaster</button>
+            <button class="btn sm" id="opPoll">⟳ Poll Quotes</button>
+            <button class="btn sm dg" id="opOff">⏻ Logout</button>
+          </div>
+          <div class="cb">
+            <div class="sg" id="opStats"></div>
+            <div style="margin-top:14px;display:flex;flex-direction:column;gap:8px" id="diagList"></div>
+            <div style="margin-top:14px"><div style="font-size:11px;letter-spacing:1px;color:var(--ink3);margin-bottom:6px">TOKEN HEALTH TABLE</div>
+              <div class="scroll" style="max-height:280px"><table id="tokTable"><thead><tr><th>Token</th><th>Symbol</th><th>LTP</th><th>OI</th><th>Age</th><th>Source</th><th>Status</th></tr></thead><tbody></tbody></table></div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- SIDEBAR ENGINE CONTROLS -->
+    <aside class="rail">
+      <div class="ri">
+        <div class="card ctrl">
+          <h3>Engine Controls</h3>
+          <p class="hint">Live parameters sync with Cloudflare Durable Object.</p>
+          <div class="fld"><label>Min Confluence <b id="lConf">68</b></label><input type="range" id="cConf" min="45" max="95" step="1" value="68" /></div>
+          <div class="fld"><label>SL × ATR <b id="lSl">1.2×</b></label><input type="range" id="cSl" min="0.6" max="3" step="0.1" value="1.2" /></div>
+          <div class="fld"><label>Target R <b id="lTp">2.0R</b></label><input type="range" id="cTp" min="1" max="4" step="0.25" value="2" /></div>
+          <div class="fld"><label>Strike Window <b id="lWin">±12</b></label><input type="range" id="cWin" min="4" max="20" step="1" value="12" /></div>
+          <div class="fld"><label>Quote Poll <b id="lPoll">3.0s</b></label><input type="range" id="cPoll" min="1.5" max="15" step="0.5" value="3" /></div>
+          <div class="fld"><label>Stale Limit <b id="lStale">12s</b></label><input type="range" id="cStale" min="3" max="60" step="1" value="12" /></div>
+          <div class="fld"><label>Chain Coverage <b id="lCov">70%</b></label><input type="range" id="cCov" min="40" max="100" step="5" value="70" /></div>
+          <div class="fld"><label>Flow Weight <b id="lFlow">0.35</b></label><input type="range" id="cFlow" min="0" max="1" step="0.05" value="0.35" /></div>
+          <div class="fld"><label>Scenario Span <b id="lSpan">±10%</b></label><input type="range" id="cSpan" min="2" max="20" step="1" value="10" /></div>
+          <div class="fld"><label>Expiry</label><select id="cExp"></select></div>
+          <div class="fld"><label>Transport</label><select id="cTrans"><option value="ws">SmartStream V2 (DO Proxy)</option><option value="rest">REST FULL Polling</option></select></div>
+          <div class="fld"><label>Dealer Sign</label><select id="cSign"><option value="flow">Flow-Inferred</option><option value="classic">Classic CE+/PE−</option><option value="both">Both Long γ</option></select></div>
+        </div>
+        <div class="card ctrl"><h3>Data Quality Gate</h3><p class="hint">Fail par auto-entry block.</p><div id="gateRail"></div></div>
+        <div class="card ctrl"><h3>Alert Tape</h3><div id="tape" style="display:flex;flex-direction:column;gap:7px;max-height:230px;overflow:auto"></div></div>
+      </div>
+    </aside>
+  </div>
+
+  <div class="scrim" id="scrim"></div>
+  <div class="drawer" id="drawer">
+    <div class="dh"><div><div style="font-size:10px;letter-spacing:1.4px;color:var(--ink3)" id="dKind">DETAIL</div><b id="dTitle">—</b></div><button class="btn sm" id="dClose">✕</button></div>
+    <div class="db" id="dBody"></div>
+  </div>
+  <div class="toasts" id="toasts"></div>
+
+  <script type="module" src="/src/client/app.ts"></script>
+</body>
+</html>

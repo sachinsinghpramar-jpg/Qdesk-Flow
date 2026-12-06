@@ -1,0 +1,6 @@
+# Optional server-side Angel One SmartAPI credentials for auto-auth / headless cron
+# Never commit real credentials to version control; in production upload via `cf deploy --secrets-file` or Worker Secrets
+ANGEL_API_KEY=
+ANGEL_CLIENT_CODE=
+ANGEL_PIN=
+ANGEL_TOTP_SECRET=

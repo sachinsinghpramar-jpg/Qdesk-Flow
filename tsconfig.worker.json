@@ -1,0 +1,26 @@
+{
+  "compilerOptions": {
+    "composite": true,
+    "target": "es2024",
+    "lib": ["es2024"],
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "types": ["@cloudflare/vitest-plugin/types"],
+    "strict": true,
+    "noEmit": true,
+    "allowImportingTsExtensions": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    "skipLibCheck": true
+  },
+  "include": [
+    "src/index.ts",
+    "src/durable/**/*.ts",
+    "src/angel/**/*.ts",
+    "src/mcp/**/*.ts",
+    "src/quant/**/*.ts",
+    "test/**/*.ts",
+    "cloudflare.config.ts",
+    ".cloudflare/types/**/*.d.ts"
+  ]
+}
